@@ -1,6 +1,7 @@
 ![GitHub release](https://img.shields.io/github/v/release/joe-cole1/pangolin-ip-rule-manager)
 ![Python](https://img.shields.io/badge/python-3.14-blue)
 [![Build and Publish Docker Image](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/workflows/docker-publish.yml)
+[![Pangolin compatibility](https://img.shields.io/badge/Pangolin_tested-1.24_%E2%80%93_1.27.2_%28CE_%26_EE%29-brightgreen)](#pangolin-compatibility)
 
 # Pangolin IP Rule Manager
 
@@ -48,7 +49,7 @@ Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/
   - [Pangolin User Authentication Requirement](#pangolin-user-authentication-requirement)
   - [Set the Pangolin Proxy Secret](#set-the-pangolin-proxy-secret)
   - [Resource Setup Steps](#resource-setup-steps)
-- [Pangolin 1.24 Compatibility](#pangolin-124-compatibility)
+- [Pangolin Compatibility](#pangolin-compatibility)
   - [HTTP Method Rules and Priority](#http-method-rules-and-priority)
   - [Response Headers and Caching](#response-headers-and-caching)
   - [Upgrade Validation](#upgrade-validation)
@@ -377,9 +378,24 @@ Do not make the app's port directly accessible from the Internet. The app should
 
 ---
 
-## Pangolin 1.24 Compatibility
+<!-- Preserve links to the former 1.24-specific heading. -->
+<a id="pangolin-124-compatibility"></a>
 
-Pangolin [1.24.0](https://github.com/fosrl/pangolin/releases/tag/1.24.0) does not require new app environment variables or API permissions. The app uses the existing IP rule API and reads only resource display metadata, so the new `requestHeaders` and `responseHeaders` resource fields do not change its check-in flow. The [v3.0.0 prerequisites](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x), including Badger v1.4.1 or newer and **List Users** permission, still apply.
+## Pangolin Compatibility
+
+Live Integration API compatibility is verified against real disposable Pangolin containers (both CE and unlicensed EE) across **Pangolin 1.24.0 through 1.27.2**. The [v3.0.0 prerequisites](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x) — including Badger **v1.4.1 or newer**, **List Users** permission, and `PROXY_SHARED_SECRET` — apply to all versions below.
+
+| Pangolin version | Editions | Scope verified | Evidence |
+|---|---|---|---|
+| `1.27.2` (latest tested) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run #56](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760) |
+| `1.26.0` | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
+| `1.24.0` (baseline) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup (digest-pinned CE baseline) | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
+
+Automated compatibility runs spin up real disposable Pangolin CE and EE containers and exercise all eight Integration API endpoints, fail-closed auth checks, and rule lifecycle/cleanup (see [docs/pangolin-compatibility.md](docs/pangolin-compatibility.md)). Badger/Traefik header forwarding and licensed EE-only features are validated separately via the manual checks below.
+
+### Pangolin 1.24+ Notes
+
+Starting with Pangolin [1.24.0](https://github.com/fosrl/pangolin/releases/tag/1.24.0), no new app environment variables or API permissions are required. The app uses the existing IP rule API and reads only resource display metadata, so the `requestHeaders` and `responseHeaders` resource fields do not change its check-in flow.
 
 ### HTTP Method Rules and Priority
 
