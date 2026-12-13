@@ -51,7 +51,8 @@ elif action == "fresh":
 elif action == "checkin":
     # Global header IPs are labels only: requests go exclusively to loopback.
     # Missing identity headers exercise the intentional fail-closed audit write.
-    request = Request("http://127.0.0.1:8080/smoke.png", headers={
+    # The path covers both check-in URLs: legacy *.png and the bare domain ("/").
+    request = Request("http://127.0.0.1:8080" + sys.argv[5], headers={
         "X-Proxy-Secret": os.environ["PROXY_SHARED_SECRET"],
         "X-Real-IP": sys.argv[4],
     })
@@ -152,18 +153,20 @@ def main():
         assert container["Mounts"][0]["Name"] == volume
         print(probe("health"))
         probe("fresh")
-        probe("checkin", "1.1.1.1")
+        probe("checkin", "1.1.1.1", "/smoke.png")
         before = json.loads(probe("state", "1.1.1.1"))
         docker("restart", "--timeout", "5", name)
         print(probe("health"))
         assert json.loads(probe("state", "1.1.1.1")) == before
         # A second write must retain the first record, proving startup loaded it
         # into the running service, rather than merely leaving the file on disk.
-        probe("checkin", "8.8.8.8")
+        # It uses the bare-domain check-in path ("/") to cover both URL forms.
+        probe("checkin", "8.8.8.8", "/")
         after = json.loads(probe("state", "1.1.1.1", "8.8.8.8"))
         assert after["1.1.1.1"] == before["1.1.1.1"]
         print(
-            f"PASS {args.platform}: fresh state, HTTP writes, restart and state reload"
+            f"PASS {args.platform}: fresh state, HTTP writes via /smoke.png and /, "
+            "restart and state reload"
         )
     except Exception as error:
         if isinstance(error, subprocess.CalledProcessError):
