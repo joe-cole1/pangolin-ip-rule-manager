@@ -47,6 +47,7 @@ A lightweight Python service that automatically manages Pangolin IP bypass rules
   - [Role-Based Access Control](#role-based-access-control)
 - [Behaviour Reference](#behaviour-reference)
   - [Startup](#startup)
+  - [Request Paths](#request-paths)
   - [On Each Check-in Request](#on-each-check-in-request)
   - [Cleanup](#cleanup)
   - [State File](#state-file)
@@ -353,11 +354,11 @@ Pangolin 1.24 has separate **Custom Request Headers** and **Custom Response Head
 On your phone, connect to the same network as the TV (for example home Wi-Fi, with any VPN turned off). Then open:
 
 ```text
-https://checkin.yourdomain.com/checkin.png
+https://checkin.yourdomain.com/
 ```
 
 > [!IMPORTANT]
-> **The check-in URL must end in `.png` or `.gif`.** The name before the ending can be anything, such as `/checkin.png` or `/home.gif`. Opening the bare domain (`https://checkin.yourdomain.com/`) shows `Forbidden`, and other paths show *"This URL isn't a valid check-in path."* This requirement is left over from the app's original design as an invisible 1×1 image. Its removal is tracked in [#188](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/188).
+> **Running v3.1.0 or earlier?** Those versions check in only at URLs ending in `.png` or `.gif`, such as `https://checkin.yourdomain.com/checkin.png`. On those versions, the bare domain shows `Forbidden`. v3.2.0 and later check in at the bare domain ([#188](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/188)). URLs ending in `.png` or `.gif` keep working on every version, so existing bookmarks and shared links do not need to change.
 
 Logging in to Pangolin on its own does **not** check you in. A check-in only happens when you open the check-in URL.
 
@@ -370,7 +371,7 @@ When you open it:
 **Check:**
 
 - In **Technical details**, **Your IP** matches your home network's public IP, and **Pangolin access rule** shows **Added**.
-- The container log shows a line like `New request from 203.0.113.42 … path: /checkin.png`, followed by `[pangolin] created rule for IP 203.0.113.42 on resource 3`.
+- The container log shows a line like `New request from 203.0.113.42 … path: /`, followed by `[pangolin] created rule for IP 203.0.113.42 on resource 3`.
 - In Pangolin, the managed resource's **Rules** tab lists an IP rule for that address.
 
 Tap **Bookmark this page** (or bookmark the URL) so it is easy to check in again, and share the URL with the rest of your household.
@@ -397,10 +398,11 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 
 | What you see | What it means | What to do |
 |---|---|---|
-| A plain `Forbidden` page at `https://checkin.yourdomain.com/`. The log shows `[error] Root path forbidden: /`. | The bare domain is not a check-in URL ([#188](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/188)). | Open a URL that ends in `.png` or `.gif`, such as `/checkin.png`. |
-| A plain `Forbidden` page at `/checkin.png`. The log shows `[error] Rejected request with missing/invalid X-Proxy-Secret`. | The proxy secret did not arrive or does not match. | Make `PROXY_SHARED_SECRET` and the `X-Proxy-Secret` header value identical. Put the header in **Custom Request Headers**, not response headers, and save. After changing the environment variable, recreate the container. |
-| *"This URL isn't a valid check-in path."* The log shows `[error] Invalid path (not .png/.gif)`. | The path does not end in `.png` or `.gif`. | Use `/checkin.png`. |
-| You logged in to Pangolin, but nothing happened and the app logged nothing. | Logging in to Pangolin does not check you in. | Open `https://checkin.yourdomain.com/checkin.png`. If the app still logs nothing, check the check-in resource's target host and port. |
+| A plain `Forbidden` page on any check-in URL. The log shows `[error] Rejected request with missing/invalid X-Proxy-Secret`. | The proxy secret did not arrive or does not match. | Make `PROXY_SHARED_SECRET` and the `X-Proxy-Secret` header value identical. Put the header in **Custom Request Headers**, not response headers, and save. After changing the environment variable, recreate the container. |
+| **v3.1.0 or earlier:** a plain `Forbidden` page at `https://checkin.yourdomain.com/`. The log shows `[error] Root path forbidden: /`. | Before v3.2.0, the bare domain is not a check-in URL ([#188](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/188)). | Upgrade to v3.2.0 or later, or open a URL that ends in `.png` or `.gif`, such as `/checkin.png`. |
+| **v3.2.0 and later:** *"Page not found. This isn't the check-in page."* The log shows `[warn] Not a check-in path`. | The path is not a check-in URL. | Tap **Go to the check-in page**, or open `https://checkin.yourdomain.com/`. |
+| **v3.1.0 or earlier:** *"This URL isn't a valid check-in path."* The log shows `[error] Invalid path (not .png/.gif)`. | Before v3.2.0, the path must end in `.png` or `.gif`. | Use `/checkin.png`. |
+| You logged in to Pangolin, but nothing happened and the app logged nothing. | Logging in to Pangolin does not check you in. | Open the check-in URL from [Step 8](#step-8-check-in-from-your-phone). If the app still logs nothing, check the check-in resource's target host and port. |
 | *"Access may not work right now"*, with `Remote-User-Id header not present` or `Remote-User header not present`. | Pangolin did not send the user's identity. | Upgrade Badger to v1.4.1 or newer. Make sure the check-in resource uses Pangolin (Platform) SSO and has no password, PIN, share link, or bypass rule. |
 | *"Access may not work right now"*, with `… is not authorised for any configured resource.` | In Pangolin, you cannot access any resource in `RESOURCE_IDS`. | Give the user, or one of their roles, access to the protected resource. Check that `RESOURCE_IDS` lists the right resources. |
 | *"Access may not work right now"*, with `User authorization failed …`. | The app could not verify you through the Pangolin API. Common causes are a missing API key permission (**List Users** is the one most often missed), a wrong token, or an account that is not in `ORG_ID`. | Check the [API key permissions](#api-token-permissions), `PANGOLIN_TOKEN`, and `ORG_ID`. |
@@ -423,10 +425,11 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 
 | Upgrade path | Required action |
 |---|---|
+| v3.1.x → v3.2.0 | No new env vars, API permissions, Compose settings, or state-file migration. The bare domain now checks in, and existing `.png`/`.gif` links keep working. If you alert on log lines, see the [behavior changes](docs/upgrading.md#v320-upgrading-from-v31x). Keep the persistent volume and replace the container with the new image once published. Upgrading from v3.0.x? Also follow the next row. |
 | v3.0.0 or v3.0.1 → v3.1.0 | No new env vars, API permissions, or state-file migration for valid `v3.0.x` configs. Review the [pre-flight checks](docs/upgrading.md#pre-flight-checks) (stricter startup validation, fail-closed `/update` JSON status codes, outbound transport & optional `socket-proxy` updates), keep the persistent volume, and replace the container with the new image once published. |
 | v2.x or earlier → v3.x | Complete the [v3.0.0 migration](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x): Badger v1.4.1 or newer, **List Users** permission, and the shared proxy secret. |
 
-See the [v3.1.0 release notes](docs/releases/v3.1.0.md) and
+See the [v3.2.0 release notes](docs/releases/v3.2.0.md) and
 [upgrade guide](docs/upgrading.md) for deployment, verification, and rollback.
 Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/pangolin-ip-rule-manager/releases).
 
@@ -552,7 +555,7 @@ body::after {
 }
 ```
 
-Replace the URL with your actual check-in domain. The path can be anything as long as it ends in `.png` or `.gif`.
+Replace the URL with your actual check-in domain. Keep a path that ends in `.png` or `.gif`, such as `/checkin.png`: it works on every version and makes it clear that the URL loads an image. On v3.2.0 and later, the bare domain works here too, because image requests receive the 1×1 PNG.
 
 **Note:** This only works in a web UI. Native apps (Roku, Android TV, etc.) do not execute CSS, which is why the phone-based check-in flow exists in the first place. The two approaches complement each other.
 
@@ -604,6 +607,22 @@ On startup the service:
 7. Starts the background cleanup thread
 8. Begins serving HTTP on `LISTEN_PORT`
 
+### Request Paths
+
+| Path | v3.2.0 and later | v3.1.0 and earlier |
+|---|---|---|
+| `/` (the bare domain) | Check-in | `403 Forbidden` |
+| Any path ending in `.png` or `.gif`, such as `/checkin.png` | Check-in | Check-in |
+| `/apple-touch-icon.png`, including its size and `-precomposed` variants | Empty `404`, no check-in | Check-in |
+| `/update?ip=…` | See [Manual IP Override](#manual-ip-override-update-endpoint); `404` unless `UPDATE_ENDPOINT_ENABLED=true` | Same |
+| `/healthz` | `200 ok`, for container health checks | Same |
+| `/favicon.ico` | Empty `204` | Same |
+| Any other path | `404` *"Page not found"* page with a link to the check-in page (`/`) | `404` *"This URL isn't a valid check-in path."* page |
+
+- Paths are matched without the query string, and the `.png` / `.gif` ending is not case-sensitive.
+- `/healthz`, `/favicon.ico`, and the `apple-touch-icon` paths answer before the proxy-secret check and never change state. Every other path needs a valid `X-Proxy-Secret`; without one, the app answers a bare `403 Forbidden`.
+- iOS and Safari request `apple-touch-icon` images on their own, for example when a page is added to the home screen. v3.2.0 and later ignore them so that they do not count as check-ins.
+
 ### On Each Check-in Request
 
 1. `X-Proxy-Secret` must exactly match `PROXY_SHARED_SECRET`. A missing or incorrect value receives HTTP 403 before any state write or Pangolin API call
@@ -615,7 +634,7 @@ On startup the service:
 7. If CrowdSec is enabled and the IP is not already in the allowlist cache, it is added via `cscli`
 8. The response depends on the request's `Accept` header:
    - `Accept: text/html` → styled status page showing per-target results, the IP, the expiry time, and an **"Open &lt;Name&gt;"** link for each whitelisted resource
-   - All other requests → 1×1 transparent image (PNG or GIF depending on the path extension)
+   - All other requests → 1×1 transparent image (GIF when the path ends in `.gif`, otherwise PNG)
 
 ### Cleanup
 
