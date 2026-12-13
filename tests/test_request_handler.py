@@ -82,24 +82,286 @@ def test_gif_serves_gif_and_updates_state(app_module):
         assert test_ip in app.state
 
 
-def test_invalid_paths_denied(app_module):
+_ALICE_HEADERS = {"Remote-User-Id": "user-alice", "Remote-User": "alice"}
+_CSS_IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+
+
+def _recording_handler(monkeypatch, app):
+    """Build a handler whose check-ins are recorded instead of calling Pangolin.
+
+    Patch any other app settings (save_state, redirects) before calling this:
+    the handler context captures them when it is built.
+    """
+    calls = []
+
+    def fake_add_ip_to_targets(ip, remote_user_id="", remote_user=""):
+        calls.append((ip, remote_user_id, remote_user))
+        return {
+            "pangolin": {"ok": True, "detail": "ok", "enabled": True},
+            "crowdsec": {"ok": False, "detail": "disabled", "enabled": False},
+            "resources": [
+                {
+                    "resourceId": 5,
+                    "name": "Jellyfin",
+                    "fullDomain": "jellyfin.example.com",
+                    "ssl": True,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(app, "add_ip_to_targets", fake_add_ip_to_targets)
+    handler_cls = app.create_image_request_handler(app._make_image_handler_context())
+    return handler_cls, calls
+
+
+def _get(port, path, headers=None, *, through_proxy=True):
+    """GET path, optionally adding the Pangolin-injected X-Proxy-Secret."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        if through_proxy:
+            proxy_request(conn, "GET", path, headers=headers)
+        else:
+            conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        return resp, resp.read()
+    finally:
+        conn.close()
+
+
+def test_root_path_checks_in_and_serves_html_to_browsers(monkeypatch, app_module):
+    app = app_module
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, body = _get(
+            port,
+            "/",
+            {"X-Real-IP": "1.2.3.4", "Accept": "text/html", **_ALICE_HEADERS},
+        )
+
+    assert resp.status == 200
+    assert resp.getheader("Content-Type") == "text/html; charset=utf-8"
+    page = body.decode("utf-8")
+    assert "Network Check-in" in page
+    assert "Open Jellyfin" in page
+    assert calls == [("1.2.3.4", "user-alice", "alice")]
+    with app.state_lock:
+        assert "last_seen" in app.state["1.2.3.4"]
+
+
+@pytest.mark.parametrize("path", ["/", "/?from=bookmark"])
+@pytest.mark.parametrize("accept", [None, "*/*", _CSS_IMAGE_ACCEPT])
+def test_root_path_checks_in_and_serves_png_to_non_browser_clients(
+    monkeypatch, app_module, path, accept
+):
+    app = app_module
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+    headers = {"X-Real-IP": "1.2.3.4", **_ALICE_HEADERS}
+    if accept is not None:
+        headers["Accept"] = accept
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, body = _get(port, path, headers)
+
+    assert resp.status == 200
+    assert resp.getheader("Content-Type") == "image/png"
+    assert body == app.BANNER_PNG
+    assert calls == [("1.2.3.4", "user-alice", "alice")]
+
+
+@pytest.mark.parametrize(
+    "secret_headers",
+    [{}, {"X-Proxy-Secret": "wrong-secret"}],
+    ids=["missing-secret", "wrong-secret"],
+)
+def test_root_path_without_valid_proxy_secret_is_bare_403_without_side_effects(
+    monkeypatch, app_module, secret_headers
+):
+    app = app_module
+    saves = []
+    monkeypatch.setattr(app, "save_state", lambda: saves.append(True))
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, body = _get(
+            port,
+            "/",
+            {
+                "X-Real-IP": "1.2.3.4",
+                "Accept": "text/html",
+                **_ALICE_HEADERS,
+                **secret_headers,
+            },
+            through_proxy=False,
+        )
+
+    assert resp.status == 403
+    assert body == b"Forbidden"
+    assert calls == []
+    assert saves == []
+    with app.state_lock:
+        assert app.state == {}
+
+
+def test_root_path_with_missing_identity_fails_closed(app_module):
     app = app_module
 
     with start_server(app.ImageRequestHandler) as (_httpd, port):
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        resp, body = _get(port, "/", {"X-Real-IP": "1.2.3.4", "Accept": "text/html"})
 
-        # Test root path
-        proxy_request(conn, "GET", "/")
-        resp = conn.getresponse()
-        _ = resp.read()
-        assert resp.status == 403
+    assert resp.status == 200
+    page = body.decode("utf-8")
+    assert "Access may not work right now." in page
+    assert "Remote-User-Id header not present" in page
+    # last_seen is stamped for auditing, but no resources are granted.
+    with app.state_lock:
+        assert app.state["1.2.3.4"]["resources"] == {}
 
-        # Test path without file extension
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        proxy_request(conn, "GET", "/some-random-path")
-        resp = conn.getresponse()
-        _ = resp.read()
-        assert resp.status == 404
+
+def test_root_path_success_follows_immediate_launcher_redirect(monkeypatch, app_module):
+    app = app_module
+    dashboard = "https://pangolin.example.com/example-org"
+    monkeypatch.setattr(app, "REDIRECT_TO_LAUNCHER", True)
+    monkeypatch.setattr(app, "REDIRECT_DELAY_SECONDS", 0)
+    monkeypatch.setattr(app, "PANGOLIN_DASHBOARD_URL", dashboard)
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, _body = _get(
+            port,
+            "/",
+            {"X-Real-IP": "1.2.3.4", "Accept": "text/html", **_ALICE_HEADERS},
+        )
+
+    assert resp.status == 302
+    assert resp.getheader("Location") == dashboard
+    assert calls == [("1.2.3.4", "user-alice", "alice")]
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type", "banner"),
+    [
+        ("/checkin.png", "image/png", "BANNER_PNG"),
+        ("/MOM.PNG", "image/png", "BANNER_PNG"),
+        ("/beacon.gif", "image/gif", "BANNER_GIF"),
+        ("/Beacon.GIF", "image/gif", "BANNER_GIF"),
+        ("/nested/path/checkin.png?v=1", "image/png", "BANNER_PNG"),
+    ],
+)
+def test_legacy_image_paths_still_check_in(
+    monkeypatch, app_module, path, content_type, banner
+):
+    app = app_module
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, body = _get(port, path, {"X-Real-IP": "1.2.3.4", **_ALICE_HEADERS})
+
+    assert resp.status == 200
+    assert resp.getheader("Content-Type") == content_type
+    assert body == getattr(app, banner)
+    assert calls == [("1.2.3.4", "user-alice", "alice")]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/apple-touch-icon.png",
+        "/apple-touch-icon-precomposed.png",
+        "/apple-touch-icon-120x120.png",
+        "/apple-touch-icon-180x180-precomposed.png",
+        "/APPLE-TOUCH-ICON.PNG",
+        "/apple-touch-icon.png?v=2",
+    ],
+)
+@pytest.mark.parametrize("through_proxy", [True, False], ids=["proxied", "direct"])
+def test_apple_touch_icon_requests_never_check_in(
+    monkeypatch, app_module, path, through_proxy
+):
+    app = app_module
+    saves = []
+    monkeypatch.setattr(app, "save_state", lambda: saves.append(True))
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, body = _get(
+            port,
+            path,
+            {"X-Real-IP": "1.2.3.4", **_ALICE_HEADERS},
+            through_proxy=through_proxy,
+        )
+
+    assert resp.status == 404
+    assert body == b""
+    assert resp.getheader("Content-Length") == "0"
+    assert (
+        resp.getheader("Cache-Control")
+        == "no-store, no-cache, must-revalidate, max-age=0"
+    )
+    assert resp.getheader("X-Content-Type-Options") == "nosniff"
+    assert calls == []
+    assert saves == []
+    with app.state_lock:
+        assert app.state == {}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/apple-touch-icon-foo.png",
+        "/apple-touch-icon.gif",
+        "/icons/apple-touch-icon.png",
+        "/my-apple-touch-icon.png",
+    ],
+)
+def test_apple_touch_icon_exclusion_is_exact(monkeypatch, app_module, path):
+    app = app_module
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, _body = _get(port, path, {"X-Real-IP": "1.2.3.4", **_ALICE_HEADERS})
+
+    assert resp.status == 200
+    assert calls == [("1.2.3.4", "user-alice", "alice")]
+
+
+@pytest.mark.parametrize(
+    "path", ["/some-random-path", "/test.jpg", "/checkin", "/index.html"]
+)
+def test_unknown_paths_return_404_without_check_in(monkeypatch, app_module, path):
+    app = app_module
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+    headers = {"X-Real-IP": "1.2.3.4", **_ALICE_HEADERS}
+
+    with start_server(handler_cls) as (_httpd, port):
+        html_resp, html_body = _get(port, path, {**headers, "Accept": "text/html"})
+        plain_resp, plain_body = _get(port, path, headers)
+
+    assert html_resp.status == 404
+    page = html_body.decode("utf-8")
+    assert "Page not found" in page
+    assert '<a href="/">Go to the check-in page</a>' in page
+    assert ".png or .gif" not in page
+
+    assert plain_resp.status == 404
+    assert plain_body == b"Not found"
+    assert calls == []
+
+
+def test_unknown_path_404_does_not_echo_requested_path(monkeypatch, app_module, capsys):
+    app = app_module
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+    path = "/<script>alert(1)</script>-marker-7f3a"
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, body = _get(port, path, {"X-Real-IP": "1.2.3.4", "Accept": "text/html"})
+
+    assert resp.status == 404
+    page = body.decode("utf-8")
+    assert "marker-7f3a" not in page
+    assert "<script>alert" not in page
+    assert calls == []
+    assert "[warn] Not a check-in path: /<script>" in capsys.readouterr().out
 
 
 def test_update_endpoint_enabled_adds_arbitrary_ip(monkeypatch, temp_state_file):
@@ -2025,7 +2287,7 @@ def test_server_header_omits_python_and_version(app_module):
     ("path", "headers", "expected_status", "expected_body"),
     [
         ("/banner.png", {}, 403, b"Forbidden"),
-        ("/", {"X-Proxy-Secret": TEST_PROXY_SECRET}, 403, b"Forbidden"),
+        ("/", {}, 403, b"Forbidden"),
         (
             "/update?ip=1.2.3.4",
             {"X-Proxy-Secret": TEST_PROXY_SECRET},
