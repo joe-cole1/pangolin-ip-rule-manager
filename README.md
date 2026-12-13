@@ -7,61 +7,53 @@
 
 A lightweight Python service that automatically manages Pangolin IP bypass rules and (optionally) CrowdSec allowlist entries based on observed client IPs. It bootstraps trust from an authenticated device (like a phone) to a device that cannot authenticate (like a TV), while honoring each user's role-based permissions in Pangolin.
 
-<!-- Preserve links to the former unversioned upgrade warning. -->
-<a id="-breaking-change-upgrade-requirements"></a>
-
-## Upgrading
-
-| Upgrade path | Required action |
-|---|---|
-| v3.0.0 or v3.0.1 → v3.1.0 | No new env vars, API permissions, or state-file migration for valid `v3.0.x` configs. Review the [pre-flight checks](docs/upgrading.md#pre-flight-checks) (stricter startup validation, fail-closed `/update` JSON status codes, outbound transport & optional `socket-proxy` updates), keep the persistent volume, and replace the container with the new image once published. |
-| v2.x or earlier → v3.x | Complete the [v3.0.0 migration](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x): Badger v1.4.1 or newer, **List Users** permission, and the shared proxy secret. |
-
-See the [v3.1.0 release notes](docs/releases/v3.1.0.md) and
-[upgrade guide](docs/upgrading.md) for deployment, verification, and rollback.
-Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/pangolin-ip-rule-manager/releases).
+> **New here?** Follow the [Setup Guide](#setup-guide) from top to bottom.
+>
+> **Already running it?** See [Upgrading](#upgrading).
+>
+> **Something not working?** See [Troubleshooting](#troubleshooting).
 
 ---
 
 ## Table of Contents
 
-- [Upgrading](#upgrading)
 - [Overview](#overview)
 - [The Problem It Solves](#the-problem-it-solves)
-- [How It Works](#how-it-works)
-  - [Pangolin IP Rules Explained](#pangolin-ip-rules-explained)
-  - [Role-Based Access Control](#role-based-access-control)
-  - [The Full Check-in Flow](#on-each-check-in-request)
-- [Prerequisites](#prerequisites)
-  - [Pangolin Integration API](#pangolin-integration-api)
-  - [API Token Permissions](#api-token-permissions)
-- [Quick Start](#quick-start)
-  - [Docker Compose Reference](#docker-compose-reference)
-  - [Finding Your Resource IDs](#finding-your-resource-ids)
-  - [Minimum Required Variables](#minimum-required-variables)
+- [Setup Guide](#setup-guide)
+  - [Step 1: Check the prerequisites](#step-1-check-the-prerequisites)
+  - [Step 2: Create a Pangolin API key](#step-2-create-a-pangolin-api-key)
+  - [Step 3: Generate the proxy secret](#step-3-generate-the-proxy-secret)
+  - [Step 4: Deploy the container](#step-4-deploy-the-container)
+  - [Step 5: Choose which resources to manage](#step-5-choose-which-resources-to-manage)
+  - [Step 6: Enable rules on the protected resources](#step-6-enable-rules-on-the-protected-resources)
+  - [Step 7: Create the check-in resource](#step-7-create-the-check-in-resource)
+  - [Step 8: Check in from your phone](#step-8-check-in-from-your-phone)
+  - [Step 9: Test the TV](#step-9-test-the-tv)
+- [Everyday Use](#everyday-use)
+- [Troubleshooting](#troubleshooting)
+- [Upgrading](#upgrading)
 - [Configuration Reference](#configuration-reference)
   - [Pangolin Connection](#pangolin-connection)
   - [Behaviour](#behaviour)
   - [Resource Launcher Integration](#resource-launcher-integration)
   - [CrowdSec](#crowdsec)
   - [Optional](#optional)
-- [Pangolin Resource Setup](#pangolin-resource-setup)
-  - [Pangolin User Authentication Requirement](#pangolin-user-authentication-requirement)
-  - [Set the Pangolin Proxy Secret](#set-the-pangolin-proxy-secret)
-  - [Resource Setup Steps](#resource-setup-steps)
-- [Pangolin Compatibility](#pangolin-compatibility)
-  - [HTTP Method Rules and Priority](#http-method-rules-and-priority)
-  - [Response Headers and Caching](#response-headers-and-caching)
-  - [Upgrade Validation](#upgrade-validation)
 - [CrowdSec Integration](#crowdsec-integration)
 - [Advanced Features](#advanced-features)
   - [Manual IP Override](#manual-ip-override-update-endpoint)
   - [Invisible Check-in via CSS](#invisible-check-in-via-css)
+- [How It Works](#how-it-works)
+  - [Pangolin IP Rules Explained](#pangolin-ip-rules-explained)
+  - [Role-Based Access Control](#role-based-access-control)
 - [Behaviour Reference](#behaviour-reference)
   - [Startup](#startup)
   - [On Each Check-in Request](#on-each-check-in-request)
   - [Cleanup](#cleanup)
   - [State File](#state-file)
+- [Pangolin Compatibility](#pangolin-compatibility)
+  - [HTTP Method Rules and Priority](#http-method-rules-and-priority)
+  - [Response Headers and Caching](#response-headers-and-caching)
+  - [Upgrade Validation](#upgrade-validation)
 - [Security Notes](#security-notes)
 - [Disclaimer](#disclaimer)
 
@@ -87,50 +79,63 @@ This service bridges the gap:
 4. Your TV, on the same network and sharing the same public IP, can now reach those services without authenticating
 5. Rules expire automatically after a configurable TTL
 
+```mermaid
+sequenceDiagram
+    participant Phone
+    participant Pangolin
+    participant App as IP Rule Manager
+    participant TV
+    Phone->>Pangolin: Open the check-in URL
+    Pangolin-->>Phone: Log in with Platform SSO (if needed)
+    Pangolin->>App: Forward the request with the user's identity
+    App->>Pangolin: Add an IP rule to each resource the user can access
+    App-->>Phone: "Your IP address has access"
+    TV->>Pangolin: Open Jellyfin from the same public IP
+    Pangolin-->>TV: The IP rule matches, so no login is needed
+```
+
 **Known limitation:** This approach requires the phone and TV to share the same public IP address (e.g., both on home Wi-Fi). This is a known design constraint, not a bug. Carrier-grade NAT (CGNAT) weakens the trust model but does not cause a functional failure.
 
+<a id="same-public-ip"></a>
 Sharing Wi-Fi does not always mean sharing a public IP. A phone using a full-tunnel VPN, a Pangolin exit node, mobile data, or a privacy relay may send its check-in through a different Internet connection from the TV. Compare the IP on the HTML check-in page with the TV network's public IP. If they differ, route the phone's check-in through the same connection as the TV and check in again. A split-tunnel VPN only affects this if it routes the check-in traffic through a different connection.
 
 ---
 
-## How It Works
+## Setup Guide
 
-To understand what this service does, it helps to understand how Pangolin protects resources, what an IP rule changes, and how the service uses your Pangolin roles to decide what to whitelist.
+Follow these steps in order. Each step ends with a **Check** so you know it worked before moving on. If a check fails, see [Troubleshooting](#troubleshooting).
 
-### Pangolin IP Rules Explained
+The guide uses these example names. Replace them with your own:
 
-When a resource is placed behind Pangolin, every request to it is intercepted. Pangolin checks whether the requester is authenticated — typically via SSO — and if not, redirects them to a login page before they can reach the service. This is what you want... your service is protected, and only authenticated users get through.
+| Example | What it is |
+|---|---|
+| `api.yourdomain.com` | Your Pangolin Integration API endpoint (`PANGOLIN_URL`) |
+| `jellyfin.yourdomain.com` | An existing protected resource that the TV needs to reach |
+| `checkin.yourdomain.com` | The new resource you create for this app in [Step 7](#step-7-create-the-check-in-resource) |
 
-Pangolin also supports **IP-based bypass rules** on a per-resource basis. When an IP rule exists for a given resource, Pangolin skips the authentication check for requests originating from that IP and forwards them directly to the service. This is the mechanism this service manages.
+<!-- Preserve links to the former Prerequisites section. -->
+<a id="prerequisites"></a>
+<a id="pangolin-integration-api"></a>
 
-It does not weaken your overall setup. The protected resource remains behind auth for everyone else. The service selectively grants pass-through for specific IPs, for a configurable period, then automatically revokes it.
+### Step 1: Check the prerequisites
 
-### Role-Based Access Control
+You need:
 
-The service does not blindly whitelist every configured resource for every visitor. It enforces a two-layer model:
+- **Pangolin with the Integration API enabled.** This service uses the [Pangolin Integration API](https://docs.pangolin.net/manage/integration-api). You must enable it in your Pangolin instance before proceeding. `PANGOLIN_URL` is the dedicated **Integration API endpoint** you configure when enabling the API (e.g., `https://api.yourdomain.com`) — not your general Pangolin instance URL. All API calls are made to `/v1/` paths under this URL.
+- **Badger v1.4.1 or newer.** Older versions do not forward the user identity that the app needs.
+- **The services the TV needs, already set up as Pangolin resources** (for example, Jellyfin at `jellyfin.yourdomain.com`) and protected by Pangolin (Platform) SSO.
+- **A Docker host for this app** that Pangolin can reach.
+- **A phone and a TV that share the same public IP**, usually by being on the same home Wi-Fi. See the [known limitation](#the-problem-it-solves) above.
 
-- **`RESOURCE_IDS`** is the administrative safety gate — the complete set of resources that the service is *ever* permitted to manage.
-- **Each user's Pangolin account** is the per-user entitlement filter — what that specific person is allowed to reach, either via their role or by adding them in the resource's user's access control.
+**Check:** You know your Integration API URL, and Badger is v1.4.1 or newer.
 
-On each check-in, the service computes the **intersection** of these two: the resources you've configured to allow whitelisting *and* the resources the checking-in user's account in Pangolin permits. Only that intersection is whitelisted.
+<!-- Preserve links to the former API Token Permissions heading. -->
+<a id="api-token-permissions"></a>
 
-This means a family member with a limited role only ever bootstraps access to the resources their role allows, even if the service is configured to manage many more. An administrator with broader permissions bootstraps access to more of them.
+### Step 2: Create a Pangolin API key
 
-**Fail-closed by design.** If the Pangolin proxy secret is absent or invalid, either `Remote-User-Id` or `Remote-User` is absent, the two identity values do not match Pangolin's organization user record, or any required Pangolin API call fails, the service whitelists nothing. It never falls back to whitelisting everything. This is a deliberate security property: a misconfiguration or API hiccup results in *no access granted*, never *over-broad access granted*.
+In Pangolin, open **Organization → API Keys** and create a key for this app. Under **Permissions**, enable these and nothing else:
 
----
-
-## Prerequisites
-
-### Pangolin Integration API
-
-This service uses the [Pangolin Integration API](https://docs.pangolin.net/manage/integration-api). You must enable it and generate a token in your Pangolin instance before proceeding.
-
-`PANGOLIN_URL` is the dedicated **Integration API endpoint** you configure when enabling the API (e.g., `https://api.yourdomain.com`) — not your general Pangolin instance URL. All API calls are made to `/v1/` paths under this URL.
-
-### API Token Permissions
-
-Create a Pangolin API token with the following permissions:
 - **List Users** — find the current organization user, verify both identity headers, and read the user's current roles
 - **List Resources** — discover resources in the organization (used at startup)
 - **Get Resource** — fetch each resource's name and public domain
@@ -140,15 +145,54 @@ Create a Pangolin API token with the following permissions:
 - **Create Resource Rule** — create IP bypass rules
 - **Delete Resource Rule** — remove expired rules during cleanup
 
----
+Do not enable **Allow All** or use a root key. Save the token in your secret manager; it becomes `PANGOLIN_TOKEN`. Also note your Pangolin **organization ID**, which becomes `ORG_ID`. It appears in your Pangolin dashboard URL, for example `https://pangolin.yourdomain.com/your_org_id`.
 
-## Quick Start
+**Check:** You have the API token and the organization ID. [Step 4](#step-4-deploy-the-container) confirms that they work.
 
-Accomplish the Pangolin pre-requisites above.
+<!-- Preserve links to the former Set the Pangolin Proxy Secret heading. -->
+<a id="set-the-pangolin-proxy-secret"></a>
+
+### Step 3: Generate the proxy secret
+
+`PROXY_SHARED_SECRET` is required. Pangolin adds this secret to every request it forwards to the app, and the app rejects any check-in that does not contain the matching value. This helps prevent someone from reaching the app directly and supplying fake Pangolin identity headers.
+
+1. Generate a random secret. It should be at least 32 characters long. One way to generate one is:
+
+   ```bash
+   openssl rand -hex 32
+   ```
+
+2. Save that value in your secret manager.
+
+You use this **same value** in two places:
+
+- The app's `PROXY_SHARED_SECRET` environment variable, in [Step 4](#step-4-deploy-the-container).
+- The `X-Proxy-Secret` custom request header on the check-in resource in Pangolin, in [Step 7](#step-7-create-the-check-in-resource). If you are upgrading and already have a check-in resource, add the header now as described there.
+
+**Check:** You have saved a secret of at least 32 characters. Shorter secrets cause a startup warning.
+
+<!-- Preserve links to the former Quick Start section. -->
+<a id="quick-start"></a>
+<a id="docker-compose-reference"></a>
+<a id="minimum-required-variables"></a>
+
+### Step 4: Deploy the container
 
 > **Recommended:** Pull the pre-built image from GHCR rather than building locally. Multi-arch images (`linux/amd64`, `linux/arm64`) are published automatically on each release.
 
-### Docker Compose Reference
+Only five settings are needed to get started:
+
+| Variable | Value |
+|---|---|
+| `PANGOLIN_URL` | Your Integration API URL from [Step 1](#step-1-check-the-prerequisites). It must start with `https://`. |
+| `PANGOLIN_TOKEN` | The API token from [Step 2](#step-2-create-a-pangolin-api-key) |
+| `ORG_ID` | Your organization ID from [Step 2](#step-2-create-a-pangolin-api-key) |
+| `RESOURCE_IDS` | `1` for now. You set the real IDs in [Step 5](#step-5-choose-which-resources-to-manage). |
+| `PROXY_SHARED_SECRET` | The secret from [Step 3](#step-3-generate-the-proxy-secret) |
+
+The app will **refuse to start** if `PANGOLIN_URL`, `RESOURCE_IDS`, or `PROXY_SHARED_SECRET` are missing or empty. The API token and organization ID are also required for successful check-ins. Every other setting has a default; see the [Configuration Reference](#configuration-reference).
+
+Use the Compose file below. The repository's [`docker-compose.yml`](docker-compose.yml) is the fuller reference, including the optional CrowdSec socket proxy, and [`config.env.sample`](config.env.sample) documents every variable.
 
 ```yaml
 services:
@@ -229,6 +273,8 @@ volumes:
 
 Set environment variables via a `.env` file or directly in Portainer/your orchestration tool. **Never hardcode credentials.**
 
+The Compose file publishes no ports. Pangolin must be able to reach the container on port `8080`, but do not make that port directly accessible from the Internet. The app should only be reachable through Pangolin.
+
 The named volume is created and permissioned by Docker from the image metadata;
 the non-root entrypoint also tightens volumes from earlier releases to mode
 `0700` automatically. Fresh installs and upgrades require no host-side `chmod`,
@@ -237,9 +283,7 @@ the non-root entrypoint also tightens volumes from earlier releases to mode
 The image includes its own `/healthz` health check, so Docker and Compose report
 container health without a `healthcheck` override in the Compose file.
 
-### Finding Your Resource IDs
-
-Start the container once with `RESOURCE_IDS` set to any placeholder. On startup, the service queries Pangolin and prints all resources for your org with their IDs:
+**Check:** Start the container and read its logs with `docker logs pangolin-ip-rule-manager`. You should see a `[self-check] OK.` line followed by the resources in your organization:
 
 ```
 [pangolin] These are the resources for org 'your_org_id'. Use the resourceId numbers for your configuration:
@@ -247,15 +291,144 @@ Start the container once with `RESOURCE_IDS` set to any placeholder. On startup,
   - Immich (resourceId=5)
 ```
 
-Set `RESOURCE_IDS` to the correct IDs and restart.
+If you see `[WARN] Pangolin API auth failed at startup` instead, check the token and its permissions. If you see `[WARN] Pangolin API unreachable at startup`, check `PANGOLIN_URL`.
 
-### Minimum Required Variables
+<!-- Preserve links to the former Finding Your Resource IDs heading. -->
+<a id="finding-your-resource-ids"></a>
 
-At minimum you need:
+### Step 5: Choose which resources to manage
 
-- `PANGOLIN_URL`, `PANGOLIN_TOKEN`, `ORG_ID`, `RESOURCE_IDS`, `PROXY_SHARED_SECRET`
+From the resource list in the logs, pick the resources the TV needs to reach, for example `3` for Jellyfin. Set `RESOURCE_IDS` to those IDs, comma-separated (for example `3` or `3,5`). Then redeploy the container: changed environment variables need the container to be recreated, not just restarted.
 
-The app will **refuse to start** if `PANGOLIN_URL`, `RESOURCE_IDS`, or `PROXY_SHARED_SECRET` are missing or empty. The API token and organization ID are also required for successful check-ins.
+- `RESOURCE_IDS` is the most the app will ever unlock. Each person only gets the resources that their own Pangolin access allows; see [Role-Based Access Control](#role-based-access-control).
+- Do not include the check-in resource that you create in [Step 7](#step-7-create-the-check-in-resource).
+
+**Check:** After the redeploy, the `[self-check] OK.` log line shows your IDs, for example `resources=[3]`.
+
+### Step 6: Enable rules on the protected resources
+
+Do this in Pangolin for each resource in `RESOURCE_IDS`:
+
+1. Open the resource's **Rules** tab and **enable rules**. The app works by adding IP rules to these resources, and Pangolin only applies a resource's rules when rules are enabled for it.
+2. Make sure everyone who will check in can access the resource. They can get access through one of their roles or by being assigned to the resource directly, under the resource's **Users and Roles** access settings. Checking in never unlocks a resource that the person cannot already access in Pangolin.
+
+You do not create any rules yourself. On each check-in, the app adds an IP rule with the **Bypass Auth** action (`ACCEPT` in the API) at priority `RULE_PRIORITY` (default `0`). It removes the rule again when the rule expires. If these resources already have other rules, read [HTTP Method Rules and Priority](#http-method-rules-and-priority).
+
+**Check:** Rules are enabled on every resource in `RESOURCE_IDS`. The IP rule itself appears after your first check-in in [Step 8](#step-8-check-in-from-your-phone).
+
+<!-- Preserve links to the former Pangolin Resource Setup section. -->
+<a id="pangolin-resource-setup"></a>
+<a id="resource-setup-steps"></a>
+
+### Step 7: Create the check-in resource
+
+The check-in resource is the address people open on their phones. In Pangolin:
+
+1. **Create a public resource** for the app, for example `checkin.yourdomain.com`, and set its target to this app on port `8080`.
+2. **Keep Pangolin (Platform) SSO turned on.** Public resources have it on by default. Under **Users and Roles**, give access to everyone who should be able to check in. Pangolin-managed accounts and accounts from an external identity provider such as Authentik both work.
+3. **Do not** add a password, PIN, share link, or bypass rule to this resource, and do not add it to `RESOURCE_IDS`. None of these identify a Pangolin user, so check-ins through them fail.
+4. **Add the proxy secret.** Find **Additional Proxy Settings**. In **Custom Request Headers**, add this line, replacing the example text with the secret from [Step 3](#step-3-generate-the-proxy-secret):
+
+   ```text
+   X-Proxy-Secret: your-generated-secret
+   ```
+
+5. Click **Save Settings**.
+
+![Pangolin Custom Request Headers field showing the X-Proxy-Secret entry](docs/images/pangolin-custom-request-header.png)
+
+The screenshot uses placeholder text. Do not copy that placeholder into your live configuration, and do not publish a screenshot containing your real secret.
+
+Pangolin 1.24 has separate **Custom Request Headers** and **Custom Response Headers** fields. Keep `X-Proxy-Secret` in **Custom Request Headers**. Putting it in response headers sends the secret to the client and does not authenticate the request to this app. The upgrade migrates existing request headers; confirm the entry is still in the request field after upgrading.
+
+<!-- Preserve links to the former Pangolin User Authentication Requirement heading. -->
+<a id="pangolin-user-authentication-requirement"></a>
+
+> **Why Pangolin (Platform) SSO is required:** On each check-in, Badger v1.4.1 or newer forwards the logged-in user's ID and username. The app checks both values against Pangolin, and rejects the check-in if they do not belong to the same current Pangolin user. Resource passwords, PINs, share links, and authentication bypasses do not identify a user, so they are not supported.
+
+**Check:** The settings are saved. You test the resource in the next step.
+
+### Step 8: Check in from your phone
+
+On your phone, connect to the same network as the TV (for example home Wi-Fi, with any VPN turned off). Then open:
+
+```text
+https://checkin.yourdomain.com/checkin.png
+```
+
+> [!IMPORTANT]
+> **The check-in URL must end in `.png` or `.gif`.** The name before the ending can be anything, such as `/checkin.png` or `/home.gif`. Opening the bare domain (`https://checkin.yourdomain.com/`) shows `Forbidden`, and other paths show *"This URL isn't a valid check-in path."* This requirement is left over from the app's original design as an invisible 1×1 image. Its removal is tracked in [#ISSUE_NUMBER](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/ISSUE_NUMBER).
+
+Logging in to Pangolin on its own does **not** check you in. A check-in only happens when you open the check-in URL.
+
+When you open it:
+
+1. If you are not logged in yet, Pangolin asks you to log in.
+2. The app identifies you, finds which managed resources you can access, and adds a rule for your public IP to each of them.
+3. A **Network Check-in** page says that your IP address has access, with an **Open …** link for each resource that was unlocked. Tap **Technical details** to see the IP that was registered and when access expires.
+
+**Check:**
+
+- In **Technical details**, **Your IP** matches your home network's public IP, and **Pangolin access rule** shows **Added**.
+- The container log shows a line like `New request from 203.0.113.42 … path: /checkin.png`, followed by `[pangolin] created rule for IP 203.0.113.42 on resource 3`.
+- In Pangolin, the managed resource's **Rules** tab lists an IP rule for that address.
+
+Tap **Bookmark this page** (or bookmark the URL) so it is easy to check in again, and share the URL with the rest of your household.
+
+### Step 9: Test the TV
+
+Open the app on the TV, for example the Jellyfin app pointed at `https://jellyfin.yourdomain.com`. It should connect without asking you to log in. If it does not, see [Check-in works but the TV still cannot connect](#check-in-works-but-the-tv-still-cannot-connect).
+
+---
+
+## Everyday Use
+
+- **Access lasts `RETENTION_MINUTES` after the last check-in** (default: 1 day). Every check-in restarts that clock. Expired rules are removed by the next cleanup run, which happens every `CLEANUP_INTERVAL_MINUTES` (default: 1 hour), so a rule can outlive its expiry by up to that interval.
+- **Check in again** after access expires, or whenever your home's public IP address changes.
+- **Everyone in the household uses the same URL.** Each person only unlocks the resources their own Pangolin access allows.
+- **Repeat check-ins are cheap.** A repeat check-in from the same person and IP within `RATE_LIMIT_SECONDS` (default: 5 minutes) still extends the expiry, but reuses the previous result instead of calling Pangolin again.
+- **Optional extras:** [redirect to the Pangolin Resource Launcher](#resource-launcher-integration) after checking in, [check in automatically from a web UI](#invisible-check-in-via-css), and [add IPs to a CrowdSec allowlist](#crowdsec-integration).
+
+---
+
+## Troubleshooting
+
+Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every request that reaches the app through Pangolin with a valid proxy secret is logged as `New request from <ip>  user_id: … user: …  path: …`. When a check-in fails, the check-in page opens a **What went wrong?** section that shows the reason next to `pangolin`.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| A plain `Forbidden` page at `https://checkin.yourdomain.com/`. The log shows `[error] Root path forbidden: /`. | The bare domain is not a check-in URL ([#ISSUE_NUMBER](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/ISSUE_NUMBER)). | Open a URL that ends in `.png` or `.gif`, such as `/checkin.png`. |
+| A plain `Forbidden` page at `/checkin.png`. The log shows `[error] Rejected request with missing/invalid X-Proxy-Secret`. | The proxy secret did not arrive or does not match. | Make `PROXY_SHARED_SECRET` and the `X-Proxy-Secret` header value identical. Put the header in **Custom Request Headers**, not response headers, and save. After changing the environment variable, recreate the container. |
+| *"This URL isn't a valid check-in path."* The log shows `[error] Invalid path (not .png/.gif)`. | The path does not end in `.png` or `.gif`. | Use `/checkin.png`. |
+| You logged in to Pangolin, but nothing happened and the app logged nothing. | Logging in to Pangolin does not check you in. | Open `https://checkin.yourdomain.com/checkin.png`. If the app still logs nothing, check the check-in resource's target host and port. |
+| *"Access may not work right now"*, with `Remote-User-Id header not present` or `Remote-User header not present`. | Pangolin did not send the user's identity. | Upgrade Badger to v1.4.1 or newer. Make sure the check-in resource uses Pangolin (Platform) SSO and has no password, PIN, share link, or bypass rule. |
+| *"Access may not work right now"*, with `… is not authorised for any configured resource.` | In Pangolin, you cannot access any resource in `RESOURCE_IDS`. | Give the user, or one of their roles, access to the protected resource. Check that `RESOURCE_IDS` lists the right resources. |
+| *"Access may not work right now"*, with `User authorization failed …`. | The app could not verify you through the Pangolin API. Common causes are a missing API key permission (**List Users** is the one most often missed), a wrong token, or an account that is not in `ORG_ID`. | Check the [API key permissions](#api-token-permissions), `PANGOLIN_TOKEN`, and `ORG_ID`. |
+| The startup log shows `[WARN] Pangolin API auth failed at startup`. | The token is wrong or is missing permissions. | Repeat [Step 2](#step-2-create-a-pangolin-api-key). |
+| The startup log shows `[WARN] Pangolin API unreachable at startup`. | `PANGOLIN_URL` is wrong or cannot be reached from the container. | Use the Integration API URL (`https://api.yourdomain.com`), not the dashboard URL. |
+
+### Check-in works but the TV still cannot connect
+
+- **Rules are not enabled** on the protected resource. Enable them in its **Rules** tab ([Step 6](#step-6-enable-rules-on-the-protected-resources)).
+- **The phone and the TV have different public IPs.** Compare **Your IP** in **Technical details** with the TV network's public IP. A VPN, mobile data, or a privacy relay on the phone can change it; see [same public IP](#same-public-ip).
+- **Another rule matches first.** Pangolin uses the first matching rule in priority order, so an earlier `PASS` or `DROP` rule wins over this app's IP rule. See [HTTP Method Rules and Priority](#http-method-rules-and-priority).
+- **Access has expired.** Check in again.
+
+---
+
+<!-- Preserve links to the former unversioned upgrade warning. -->
+<a id="-breaking-change-upgrade-requirements"></a>
+
+## Upgrading
+
+| Upgrade path | Required action |
+|---|---|
+| v3.0.0 or v3.0.1 → v3.1.0 | No new env vars, API permissions, or state-file migration for valid `v3.0.x` configs. Review the [pre-flight checks](docs/upgrading.md#pre-flight-checks) (stricter startup validation, fail-closed `/update` JSON status codes, outbound transport & optional `socket-proxy` updates), keep the persistent volume, and replace the container with the new image once published. |
+| v2.x or earlier → v3.x | Complete the [v3.0.0 migration](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x): Badger v1.4.1 or newer, **List Users** permission, and the shared proxy secret. |
+
+See the [v3.1.0 release notes](docs/releases/v3.1.0.md) and
+[upgrade guide](docs/upgrading.md) for deployment, verification, and rollback.
+Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/pangolin-ip-rule-manager/releases).
 
 ---
 
@@ -312,137 +485,6 @@ CrowdSec integration is disabled by default. When enabled, the service adds IPs 
 | `SITE_NAME` | _(empty)_ | No | Name shown in the card header and footer of the HTML check-in and error pages (e.g. `yourdomain.com`). When empty, the subtitle and footer domain are omitted. |
 | `UPDATE_ENDPOINT_ENABLED` | `false` | No | Enables the `/update?ip=...` endpoint. See [Manual IP Override](#manual-ip-override-update-endpoint). |
 | `DEBUG_LOG_HEADERS` | `false` | No | Logs incoming request headers for debugging (preserving duplicate headers and sanitizing control characters) with sensitive headers redacted. Leave `false` in production. |
-
----
-
-## Pangolin Resource Setup
-
-This service must be exposed through a Pangolin resource so that Pangolin handles authentication and forwards requests to the container.
-
-### Pangolin User Authentication Requirement
-
-**This is the most important and most easily missed part of the setup.**
-
-The resource fronting this service **must use Pangolin user authentication**. The user may have a Pangolin-managed account or may sign in through an external provider such as Authentik. Both types of account follow the same check-in process.
-
-Resource passwords, PINs, share links, and authentication bypasses are not supported because they do not identify a Pangolin user. Badger **v1.4.1 or newer is required** so Pangolin can send the user information the app needs.
-
-The app checks both identity values against Pangolin before granting access. If the ID and username do not belong to the same current Pangolin user, the check-in is rejected.
-
-### Set the Pangolin Proxy Secret
-
-`PROXY_SHARED_SECRET` is required. Pangolin and the app must use the same secret value.
-
-1. Generate a random secret. It should be at least 32 characters long. One way to generate one is:
-
-   ```bash
-   openssl rand -hex 32
-   ```
-
-2. Save that value in your secret manager.
-
-3. Set the app's `PROXY_SHARED_SECRET` environment variable to that value. If you use the provided Compose file, add it to your `.env` file:
-
-   ```env
-   PROXY_SHARED_SECRET=your-generated-secret
-   ```
-
-4. In Pangolin, open the resource for this app and find **Additional Proxy Settings**.
-
-5. In **Custom Request Headers**, add this line, replacing the example text with the same secret:
-
-   ```text
-   X-Proxy-Secret: your-generated-secret
-   ```
-
-6. Click **Save Settings**.
-
-![Pangolin Custom Request Headers field showing the X-Proxy-Secret entry](docs/images/pangolin-custom-request-header.png)
-
-The screenshot uses placeholder text. Do not copy that placeholder into your live configuration, and do not publish a screenshot containing your real secret.
-
-Pangolin adds this header before sending the request to the app. The app rejects any check-in that does not contain the matching value. This helps prevent someone from reaching the app directly and supplying fake Pangolin identity headers.
-
-Pangolin 1.24 has separate **Custom Request Headers** and **Custom Response Headers** fields. Keep `X-Proxy-Secret` in **Custom Request Headers**. Putting it in response headers sends the secret to the client and does not authenticate the request to this app. The upgrade migrates existing request headers; confirm the entry is still in the request field after upgrading.
-
-Do not make the app's port directly accessible from the Internet. The app should only be reachable through Pangolin. If you use the provided Compose file, no change is needed; it already keeps the port private.
-
-### Resource Setup Steps
-
-1. In Pangolin, create a resource for the app (for example, `checkin.yourdomain.com`) and set its target to this app on port `8080`
-2. Configure the resource for **Pangolin user authentication**; internal accounts and external OIDC providers are both supported
-3. Confirm Badger is v1.4.1 or newer
-4. Follow [Set the Pangolin Proxy Secret](#set-the-pangolin-proxy-secret)
-5. Make sure the app is reachable only through Pangolin, not directly from the Internet
-6. Confirm your API token has all the [required permissions](#api-token-permissions)
-
----
-
-<!-- Preserve links to the former 1.24-specific heading. -->
-<a id="pangolin-124-compatibility"></a>
-
-## Pangolin Compatibility
-
-Live Integration API compatibility is verified against real disposable Pangolin containers (both CE and unlicensed EE) across **Pangolin 1.24.0 through 1.27.2**. The [v3.0.0 prerequisites](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x) — including Badger **v1.4.1 or newer**, **List Users** permission, and `PROXY_SHARED_SECRET` — apply to all versions below.
-
-| Pangolin version | Editions | Scope verified | Evidence |
-|---|---|---|---|
-| `1.27.2` (latest tested) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run #56](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760) |
-| `1.26.0` | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
-| `1.24.0` (baseline) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup (digest-pinned CE baseline) | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
-
-Automated compatibility runs spin up real disposable Pangolin CE and EE containers and exercise all eight Integration API endpoints, fail-closed auth checks, and rule lifecycle/cleanup (see [docs/pangolin-compatibility.md](docs/pangolin-compatibility.md)). Badger/Traefik header forwarding and licensed EE-only features are validated separately via the manual checks below.
-
-### Pangolin 1.24+ Notes
-
-Starting with Pangolin [1.24.0](https://github.com/fosrl/pangolin/releases/tag/1.24.0), no new app environment variables or API permissions are required. The app uses the existing IP rule API and reads only resource display metadata, so the `requestHeaders` and `responseHeaders` resource fields do not change its check-in flow.
-
-### HTTP Method Rules and Priority
-
-Pangolin 1.24 adds `METHOD` rules, such as `GET` or `POST,PUT`. The manager creates `IP` / `ACCEPT` rules and leaves METHOD rules alone. Pangolin checks enabled rules from lowest to highest priority number and uses the **first match**:
-
-| Action | What happens when the rule matches |
-|---|---|
-| `ACCEPT` | Bypass Pangolin authentication. |
-| `DROP` | Deny the request. |
-| `PASS` | Stop checking rules and continue through the resource's normal authentication. |
-
-For example, on a managed Jellyfin resource:
-
-| Priority | Rule | Result for a POST from the checked-in IP |
-|---|---|---|
-| `0` | IP / `ACCEPT` for the checked-in IP | Matches first; Pangolin authentication is bypassed. |
-| `10` | METHOD / `PASS` for `POST,PUT` | Never reached for that IP. |
-
-Moving the METHOD / `PASS` rule ahead of the IP rule makes matching methods require normal authentication, even from a checked-in IP. This can prevent a native TV app from working. Separate IP and METHOD rules do **not** mean "this IP AND this method." Review the intended order, use distinct priorities, and test the TV app before changing `RULE_PRIORITY` or adding METHOD rules. Changing `RULE_PRIORITY` affects newly created rules; it does not reorder existing ones.
-
-Keep the **check-in resource itself** behind Pangolin user authentication. Do not add it to `RESOURCE_IDS` or add an authentication bypass such as METHOD / `ACCEPT` for `GET`. A bypassed request lacks the verified user identity needed to grant access; an HTTP 200 or a returned check-in image alone does not prove that a rule was created.
-
-### Response Headers and Caching
-
-Leave the check-in resource's custom response headers empty unless you need a deliberate override. The app already sends `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`, `Expires: 0`, and browser security headers. A proxy or CDN cache override can serve an old page or image without reaching the app, so the visit will not refresh the IP's expiry time.
-
-The HTML page uses inline styles and scripts for its layout, bookmark button, technical-details toggle, and optional redirect countdown. A stricter `Content-Security-Policy` response override can block these features. Confirm the delivered response still has the intended cache and security headers after any override.
-
-### Upgrade Validation
-
-For a repeatable real-API check, run the [disposable compatibility suite](docs/pangolin-compatibility.md).
-It provisions its own Pangolin installation and credentials and checks the application's API,
-authorization, rule lifecycle, and ownership behavior. It is separate from ordinary unit/image CI.
-The workflow can test CE, EE or both with separate results and verifies the running
-server's edition. EE uses the actual Enterprise image without license activation;
-licensed Enterprise features remain outside these core API checks.
-The manual proxy checks below still cover Badger/Traefik behavior outside that suite's scope.
-
-Unit tests use a mocked Pangolin API; the separate compatibility suite uses real disposable Pangolin instances. Neither replaces checking the deployed proxy configuration. For the manual checks below, use a separate test container, a throwaway Pangolin resource, and test credentials. Keep CrowdSec disabled for this check so it cannot modify a live allowlist.
-
-1. Confirm `X-Proxy-Secret` is in **Custom Request Headers** and the check-in resource uses Pangolin user authentication. Keep its custom response headers empty for this check.
-2. Check in as a user with limited access. Confirm the displayed IP is correct, only permitted resources gain an IP / `ACCEPT` rule, and the phone and TV use the same public IP. Read the HTML result and inspect the rules rather than relying on HTTP 200.
-3. On a throwaway managed resource, add a METHOD rule with a distinct priority. Check in again and confirm it survives alongside the IP rule. Exercise the TV app's read and write operations to verify the intended first-match order.
-4. In the test container only, set a short retention and cleanup interval and `RATE_LIMIT_SECONDS=0`. Wait for expiry, confirm only manager-created IP rules disappear, then check in again and confirm the IP rule is recreated. METHOD rules and pre-existing IP rules must remain.
-5. Inspect the check-in response in browser developer tools: it should retain `Cache-Control: no-store` and the app's security headers. Confirm the page controls and any enabled redirect countdown work.
-
-Upstream changes: [request and response headers (#3172)](https://github.com/fosrl/pangolin/pull/3172), [HTTP method rules (#3704)](https://github.com/fosrl/pangolin/pull/3704), and [client IP configuration (#3811)](https://github.com/fosrl/pangolin/pull/3811). If you change Pangolin's trusted-proxy or custom-IP-header settings, verify the IP shown by the check-in page before granting access; these are Pangolin settings, not new app environment variables.
 
 ---
 
@@ -520,6 +562,33 @@ that access was granted.
 
 ---
 
+## How It Works
+
+To understand what this service does, it helps to understand how Pangolin protects resources, what an IP rule changes, and how the service uses your Pangolin roles to decide what to whitelist.
+
+### Pangolin IP Rules Explained
+
+When a resource is placed behind Pangolin, every request to it is intercepted. Pangolin checks whether the requester is authenticated — typically via SSO — and if not, redirects them to a login page before they can reach the service. This is what you want... your service is protected, and only authenticated users get through.
+
+Pangolin also supports **IP-based bypass rules** on a per-resource basis. When an IP rule exists for a given resource, Pangolin skips the authentication check for requests originating from that IP and forwards them directly to the service. This is the mechanism this service manages.
+
+It does not weaken your overall setup. The protected resource remains behind auth for everyone else. The service selectively grants pass-through for specific IPs, for a configurable period, then automatically revokes it.
+
+### Role-Based Access Control
+
+The service does not blindly whitelist every configured resource for every visitor. It enforces a two-layer model:
+
+- **`RESOURCE_IDS`** is the administrative safety gate — the complete set of resources that the service is *ever* permitted to manage.
+- **Each user's Pangolin account** is the per-user entitlement filter — what that specific person is allowed to reach, either via their role or by adding them in the resource's user's access control.
+
+On each check-in, the service computes the **intersection** of these two: the resources you've configured to allow whitelisting *and* the resources the checking-in user's account in Pangolin permits. Only that intersection is whitelisted.
+
+This means a family member with a limited role only ever bootstraps access to the resources their role allows, even if the service is configured to manage many more. An administrator with broader permissions bootstraps access to more of them.
+
+**Fail-closed by design.** If the Pangolin proxy secret is absent or invalid, either `Remote-User-Id` or `Remote-User` is absent, the two identity values do not match Pangolin's organization user record, or any required Pangolin API call fails, the service whitelists nothing. It never falls back to whitelisting everything. This is a deliberate security property: a misconfiguration or API hiccup results in *no access granted*, never *over-broad access granted*.
+
+---
+
 ## Behaviour Reference
 
 ### Startup
@@ -561,6 +630,74 @@ The delete logic distinguishes "rule already absent" (safe to clear from state) 
 ### State File
 
 State is stored as JSON at `STATE_FILE` (default `/data/state.json`). Mount a named Docker volume at `/data` to persist it across restarts. The file is written atomically (write to `.tmp`, then `os.replace`) to prevent corruption on crash or restart.
+
+---
+
+<!-- Preserve links to the former 1.24-specific heading. -->
+<a id="pangolin-124-compatibility"></a>
+
+## Pangolin Compatibility
+
+Live Integration API compatibility is verified against real disposable Pangolin containers (both CE and unlicensed EE) across **Pangolin 1.24.0 through 1.27.2**. The [v3.0.0 prerequisites](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x) — including Badger **v1.4.1 or newer**, **List Users** permission, and `PROXY_SHARED_SECRET` — apply to all versions below.
+
+| Pangolin version | Editions | Scope verified | Evidence |
+|---|---|---|---|
+| `1.27.2` (latest tested) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run #56](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760) |
+| `1.26.0` | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
+| `1.24.0` (baseline) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup (digest-pinned CE baseline) | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
+
+Automated compatibility runs spin up real disposable Pangolin CE and EE containers and exercise all eight Integration API endpoints, fail-closed auth checks, and rule lifecycle/cleanup (see [docs/pangolin-compatibility.md](docs/pangolin-compatibility.md)). Badger/Traefik header forwarding and licensed EE-only features are validated separately via the manual checks below.
+
+### Pangolin 1.24+ Notes
+
+Starting with Pangolin [1.24.0](https://github.com/fosrl/pangolin/releases/tag/1.24.0), no new app environment variables or API permissions are required. The app uses the existing IP rule API and reads only resource display metadata, so the `requestHeaders` and `responseHeaders` resource fields do not change its check-in flow.
+
+### HTTP Method Rules and Priority
+
+Pangolin 1.24 adds `METHOD` rules, such as `GET` or `POST,PUT`. The manager creates `IP` / `ACCEPT` rules and leaves METHOD rules alone. Pangolin checks enabled rules from lowest to highest priority number and uses the **first match**:
+
+| Action | What happens when the rule matches |
+|---|---|
+| `ACCEPT` | Bypass Pangolin authentication. |
+| `DROP` | Deny the request. |
+| `PASS` | Stop checking rules and continue through the resource's normal authentication. |
+
+For example, on a managed Jellyfin resource:
+
+| Priority | Rule | Result for a POST from the checked-in IP |
+|---|---|---|
+| `0` | IP / `ACCEPT` for the checked-in IP | Matches first; Pangolin authentication is bypassed. |
+| `10` | METHOD / `PASS` for `POST,PUT` | Never reached for that IP. |
+
+Moving the METHOD / `PASS` rule ahead of the IP rule makes matching methods require normal authentication, even from a checked-in IP. This can prevent a native TV app from working. Separate IP and METHOD rules do **not** mean "this IP AND this method." Review the intended order, use distinct priorities, and test the TV app before changing `RULE_PRIORITY` or adding METHOD rules. Changing `RULE_PRIORITY` affects newly created rules; it does not reorder existing ones.
+
+Keep the **check-in resource itself** behind Pangolin user authentication. Do not add it to `RESOURCE_IDS` or add an authentication bypass such as METHOD / `ACCEPT` for `GET`. A bypassed request lacks the verified user identity needed to grant access; an HTTP 200 or a returned check-in image alone does not prove that a rule was created.
+
+### Response Headers and Caching
+
+Leave the check-in resource's custom response headers empty unless you need a deliberate override. The app already sends `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`, `Expires: 0`, and browser security headers. A proxy or CDN cache override can serve an old page or image without reaching the app, so the visit will not refresh the IP's expiry time.
+
+The HTML page uses inline styles and scripts for its layout, bookmark button, technical-details toggle, and optional redirect countdown. A stricter `Content-Security-Policy` response override can block these features. Confirm the delivered response still has the intended cache and security headers after any override.
+
+### Upgrade Validation
+
+For a repeatable real-API check, run the [disposable compatibility suite](docs/pangolin-compatibility.md).
+It provisions its own Pangolin installation and credentials and checks the application's API,
+authorization, rule lifecycle, and ownership behavior. It is separate from ordinary unit/image CI.
+The workflow can test CE, EE or both with separate results and verifies the running
+server's edition. EE uses the actual Enterprise image without license activation;
+licensed Enterprise features remain outside these core API checks.
+The manual proxy checks below still cover Badger/Traefik behavior outside that suite's scope.
+
+Unit tests use a mocked Pangolin API; the separate compatibility suite uses real disposable Pangolin instances. Neither replaces checking the deployed proxy configuration. For the manual checks below, use a separate test container, a throwaway Pangolin resource, and test credentials. Keep CrowdSec disabled for this check so it cannot modify a live allowlist.
+
+1. Confirm `X-Proxy-Secret` is in **Custom Request Headers** and the check-in resource uses Pangolin user authentication. Keep its custom response headers empty for this check.
+2. Check in as a user with limited access. Confirm the displayed IP is correct, only permitted resources gain an IP / `ACCEPT` rule, and the phone and TV use the same public IP. Read the HTML result and inspect the rules rather than relying on HTTP 200.
+3. On a throwaway managed resource, add a METHOD rule with a distinct priority. Check in again and confirm it survives alongside the IP rule. Exercise the TV app's read and write operations to verify the intended first-match order.
+4. In the test container only, set a short retention and cleanup interval and `RATE_LIMIT_SECONDS=0`. Wait for expiry, confirm only manager-created IP rules disappear, then check in again and confirm the IP rule is recreated. METHOD rules and pre-existing IP rules must remain.
+5. Inspect the check-in response in browser developer tools: it should retain `Cache-Control: no-store` and the app's security headers. Confirm the page controls and any enabled redirect countdown work.
+
+Upstream changes: [request and response headers (#3172)](https://github.com/fosrl/pangolin/pull/3172), [HTTP method rules (#3704)](https://github.com/fosrl/pangolin/pull/3704), and [client IP configuration (#3811)](https://github.com/fosrl/pangolin/pull/3811). If you change Pangolin's trusted-proxy or custom-IP-header settings, verify the IP shown by the check-in page before granting access; these are Pangolin settings, not new app environment variables.
 
 ---
 
