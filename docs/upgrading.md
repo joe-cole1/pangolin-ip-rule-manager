@@ -6,8 +6,78 @@ lists published versions and their release notes.
 
 | Upgrade path | Migration required |
 |---|---|
+| v3.1.x → v3.2.0 | None. No new environment variables, API permissions, Compose settings, or state-file changes. Review the behavior changes and verification steps below. |
 | v3.0.0 or v3.0.1 → v3.1.0 | No breaking schema or API permission changes for valid v3.0.x configs. Review the pre-flight checks, deployment, and verification steps below. |
 | v2.x or earlier → v3.x | Complete the v3.0.0 breaking changes below before replacing the container. |
+
+When skipping versions, apply each row between your version and the target
+version, oldest first.
+
+## v3.2.0: upgrading from v3.1.x
+
+This release makes the bare domain, such as `https://checkin.yourdomain.com/`,
+the check-in URL. URLs ending in `.png` or `.gif` keep working, so existing
+bookmarks, shared links, and CSS embeds do not need to change. There are no new
+environment variables, Pangolin API permissions, Compose settings, or state-file
+format changes, and the authorization chain, Pangolin API calls, and CrowdSec
+integration are unchanged.
+
+Upgrading from v3.0.x? The [v3.1.0 pre-flight checks](#pre-flight-checks) also
+apply to you.
+
+### What changes in v3.2.0
+
+| Request | v3.1.x | v3.2.0 |
+|---|---|---|
+| `/` (the bare domain) | `403 Forbidden`; log `[error] Root path forbidden: /` | Check-in |
+| `/apple-touch-icon.png`, including its size and `-precomposed` variants | Check-in | Empty `404`, no check-in |
+| Any other path that does not end in `.png` or `.gif` | `404` page *"This URL isn't a valid check-in path"*; log `[error] Invalid path (not .png/.gif): …` | `404` *"Page not found"* page that links to the check-in page; log `[warn] Not a check-in path: …` |
+| Paths ending in `.png` or `.gif`, `/update`, `/healthz`, `/favicon.ico` | Unchanged | Unchanged |
+
+- **The proxy-secret check is unchanged.** Requests without a valid
+  `X-Proxy-Secret` still get a bare `403 Forbidden` before any state write or
+  Pangolin API call, on every path except `/healthz`, `/favicon.ico`, and the
+  `apple-touch-icon` paths.
+- **Opening the bare domain now checks in.** Anything that loads it through an
+  authenticated Pangolin session counts, such as a bookmark to the domain root
+  or a restored browser tab. That grants the same access as any other check-in
+  by that user, for the public IP of the network the device is on.
+- **iOS home-screen icon fetches no longer count as check-ins.** iOS and Safari
+  request `apple-touch-icon` images on their own; they now receive an empty
+  `404`.
+- **Log alerts.** If you alert or filter on `Root path forbidden` or
+  `Invalid path (not .png/.gif)`, update those rules. The first no longer
+  appears, and the second is replaced by `[warn] Not a check-in path:`.
+
+### Deploy v3.2.0
+
+Follow the [Deploy](#deploy) steps in the v3.1.0 section, using the image
+`ghcr.io/joe-cole1/pangolin-ip-rule-manager:3.2.0` once it is published. Record
+the currently deployed image tag or digest first, back up the `/data` volume,
+and keep the existing configuration and volume.
+
+### Verify v3.2.0
+
+- Confirm the container becomes healthy and startup logs contain no state-load
+  or state-write errors.
+- On a phone, open the bare domain (`https://checkin.yourdomain.com/`) through
+  normal Pangolin user authentication. Check the HTML result, confirm the log
+  shows `New request from … path: /`, and inspect the managed resource's IP
+  rule.
+- Open an existing link that ends in `.png` or `.gif`. It should still check in.
+- If you use the [CSS embed](../README.md#invisible-check-in-via-css), load that
+  web UI and confirm the log shows a `New request from …` line for its path.
+- Open a path that is not a check-in URL, such as `/not-a-check-in-page`, in a
+  browser. It should show the *"Page not found"* page with a link to the
+  check-in page, and no rule should be created.
+
+### Roll back from v3.2.0
+
+Follow the [Roll back](#roll-back) steps in the v3.1.0 section with the image
+you recorded. No state-format conversion is needed between v3.1.x and v3.2.0.
+After rolling back, the bare domain returns `403 Forbidden` again, so anyone
+using it must switch to a URL that ends in `.png` or `.gif`, such as
+`/checkin.png`.
 
 ## v3.1.0: upgrading from v3.0.x
 

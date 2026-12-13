@@ -46,6 +46,11 @@ _TEMPLATE_TOKEN_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 _HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 _PORT_RE = re.compile(r"^[1-9][0-9]{0,4}\Z")
 _BRACKETED_IPV6_RE = re.compile(r"^\[([^\]]+)\](?::([0-9]+))?\Z")
+# iOS/Safari fetch these on their own (e.g. when a page is added to the home
+# screen). They end in .png but must never count as check-ins.
+_APPLE_TOUCH_ICON_RE = re.compile(
+    r"^/apple-touch-icon(?:-[0-9]+x[0-9]+)?(?:-precomposed)?\.png\Z", re.IGNORECASE
+)
 _LOG_CONTROL_ESCAPES = {
     "\r": "\\r",
     "\n": "\\n",
@@ -784,7 +789,7 @@ def create_image_request_handler(ctx: RequestHandlerContext):
                 return
 
             # Browsers request /favicon.ico automatically after loading the check-in
-            # page. Answer with an empty 204 before the .png/.gif routing so it does
+            # page. Answer with an empty 204 before check-in routing so it does
             # not land in the invalid-path error branch and pollute the logs. Touches
             # no state and makes no upstream calls.
             if path.lower() == "/favicon.ico":
@@ -792,6 +797,14 @@ def create_image_request_handler(ctx: RequestHandlerContext):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
+                return
+
+            # iOS/Safari request apple-touch-icon images automatically. They end in
+            # .png, so answer with an empty 404 before check-in routing to keep these
+            # automatic fetches from counting as check-ins. Touches no state and makes
+            # no upstream calls.
+            if _APPLE_TOUCH_ICON_RE.match(path):
+                self._send_bytes(404, "text/plain; charset=utf-8", b"")
                 return
 
             # Defense-in-depth: reject anything that did not transit the proxy before
@@ -952,27 +965,23 @@ def create_image_request_handler(ctx: RequestHandlerContext):
                         )
                 return
 
-            # Forbid root path
-            if path == "/":
-                self._send_plain(403, "Forbidden")
-                print(f"[error] Root path forbidden: {sanitize_for_log(self.path)}")
-                return
-
-            # Only handle .png and .gif paths
+            # Check-in paths: the bare domain ("/") is the canonical check-in URL.
+            # Any path ending in .png or .gif also checks in, so legacy bookmarks,
+            # shared links, and CSS image embeds keep working.
+            is_root = path == "/"
             is_png = lower_path.endswith(".png")
             is_gif = lower_path.endswith(".gif")
-            if not (is_png or is_gif):
-                print(
-                    "[error] Invalid path (not .png/.gif): "
-                    f"{sanitize_for_log(self.path)}"
-                )
+            if not (is_root or is_png or is_gif):
+                print(f"[warn] Not a check-in path: {sanitize_for_log(self.path)}")
                 if self._wants_html():
+                    # Static message: never echo the requested path into the page.
                     self._send_html(
                         404,
                         _build_error_html(
                             "Page not found",
-                            "This URL isn&#39;t a valid check-in path. "
-                            "Make sure you&#39;re using the correct link ending in .png or .gif.",
+                            "This isn&#39;t the check-in page. "
+                            '<a href="/">Go to the check-in page</a> '
+                            "to give this network access.",
                             site_name=ctx.site_name,
                         ),
                     )

@@ -15,8 +15,9 @@ CrowdSec. The startup upstream-unreachable warning is expected.
 
 The checks cover the exact image interpreter and architecture, health HTTP 200,
 state permissions, an HTTP check-in's intentional unauthenticated `last_seen`
-write with empty authorized resources, health and unchanged state after restart,
-and a second write that retains the first record. This last check verifies that
+write with empty authorized resources through a legacy `.png` path, health and
+unchanged state after restart, and a second write through the bare-domain path
+(`/`) that retains the first record. This last check verifies that
 the running service loaded persisted state. No live upstream authorization or
 Pangolin/CrowdSec rule changes are exercised. The container and test volume are
 removed on completion or failure.
