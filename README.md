@@ -357,7 +357,7 @@ https://checkin.yourdomain.com/checkin.png
 ```
 
 > [!IMPORTANT]
-> **The check-in URL must end in `.png` or `.gif`.** The name before the ending can be anything, such as `/checkin.png` or `/home.gif`. Opening the bare domain (`https://checkin.yourdomain.com/`) shows `Forbidden`, and other paths show *"This URL isn't a valid check-in path."* This requirement is left over from the app's original design as an invisible 1×1 image. Its removal is tracked in [#ISSUE_NUMBER](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/ISSUE_NUMBER).
+> **The check-in URL must end in `.png` or `.gif`.** The name before the ending can be anything, such as `/checkin.png` or `/home.gif`. Opening the bare domain (`https://checkin.yourdomain.com/`) shows `Forbidden`, and other paths show *"This URL isn't a valid check-in path."* This requirement is left over from the app's original design as an invisible 1×1 image. Its removal is tracked in [#188](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/188).
 
 Logging in to Pangolin on its own does **not** check you in. A check-in only happens when you open the check-in URL.
 
@@ -397,7 +397,7 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 
 | What you see | What it means | What to do |
 |---|---|---|
-| A plain `Forbidden` page at `https://checkin.yourdomain.com/`. The log shows `[error] Root path forbidden: /`. | The bare domain is not a check-in URL ([#ISSUE_NUMBER](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/ISSUE_NUMBER)). | Open a URL that ends in `.png` or `.gif`, such as `/checkin.png`. |
+| A plain `Forbidden` page at `https://checkin.yourdomain.com/`. The log shows `[error] Root path forbidden: /`. | The bare domain is not a check-in URL ([#188](https://github.com/joe-cole1/pangolin-ip-rule-manager/issues/188)). | Open a URL that ends in `.png` or `.gif`, such as `/checkin.png`. |
 | A plain `Forbidden` page at `/checkin.png`. The log shows `[error] Rejected request with missing/invalid X-Proxy-Secret`. | The proxy secret did not arrive or does not match. | Make `PROXY_SHARED_SECRET` and the `X-Proxy-Secret` header value identical. Put the header in **Custom Request Headers**, not response headers, and save. After changing the environment variable, recreate the container. |
 | *"This URL isn't a valid check-in path."* The log shows `[error] Invalid path (not .png/.gif)`. | The path does not end in `.png` or `.gif`. | Use `/checkin.png`. |
 | You logged in to Pangolin, but nothing happened and the app logged nothing. | Logging in to Pangolin does not check you in. | Open `https://checkin.yourdomain.com/checkin.png`. If the app still logs nothing, check the check-in resource's target host and port. |
