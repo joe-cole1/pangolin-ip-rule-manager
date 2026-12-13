@@ -2020,6 +2020,11 @@ def test_bounded_server_releases_semaphore_on_handler_exception(app_module):
             conn1.getresponse()
         conn1.close()
 
+        # The worker closes the socket before its finally clause releases the
+        # slot, so wait for the release rather than assuming it has happened.
+        assert httpd._worker_semaphore.acquire(timeout=5)
+        httpd._worker_semaphore.release()
+
         conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         conn2.request("GET", "/second")
         resp2 = conn2.getresponse()
