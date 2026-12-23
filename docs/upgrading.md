@@ -20,7 +20,9 @@ the check-in URL. URLs ending in `.png` or `.gif` keep working, so existing
 bookmarks, shared links, and CSS embeds do not need to change. There are no new
 environment variables, Pangolin API permissions, Compose settings, or state-file
 format changes, and the authorization chain, Pangolin API calls, and CrowdSec
-integration are unchanged.
+integration are unchanged. The image's Python runtime moves from 3.14.10 to
+3.14.11; Python is included in the image, so the Docker host does not need a
+Python upgrade.
 
 Upgrading from v3.0.x? The [v3.1.0 pre-flight checks](#pre-flight-checks) also
 apply to you.
