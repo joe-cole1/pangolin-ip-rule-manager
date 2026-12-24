@@ -428,6 +428,7 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 
 | Upgrade path | Required action |
 |---|---|
+| v3.2.0 → v3.2.1 | No configuration changes. Before you recreate the container, [check that the app can save its state](docs/upgrading.md#before-you-upgrade-to-v321). Then replace the container with the new image once published. |
 | v3.1.x → v3.2.0 | No new env vars, API permissions, Compose settings, or state-file migration. The bare domain now checks in, and existing `.png`/`.gif` links keep working. If you alert on log lines, see the [behavior changes](docs/upgrading.md#v320-upgrading-from-v31x). Keep the persistent volume and replace the container with the new image once published. Upgrading from v3.0.x? Also follow the next row. |
 | v3.0.0 or v3.0.1 → v3.1.0 | No new env vars, API permissions, or state-file migration for valid `v3.0.x` configs. Review the [pre-flight checks](docs/upgrading.md#pre-flight-checks) (stricter startup validation, fail-closed `/update` JSON status codes, outbound transport & optional `socket-proxy` updates), keep the persistent volume, and replace the container with the new image once published. |
 | v2.x or earlier → v3.x | Complete the [v3.0.0 migration](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x): Badger v1.4.1 or newer, **List Users** permission, and the shared proxy secret. |
