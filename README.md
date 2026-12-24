@@ -278,8 +278,10 @@ The Compose file publishes no ports. Pangolin must be able to reach the containe
 
 The named volume is created and permissioned by Docker from the image metadata;
 the non-root entrypoint also tightens volumes from earlier releases to mode
-`0700` automatically. Fresh installs and upgrades require no host-side `chmod`,
-`chown`, directory creation, or other setup commands.
+`0700` automatically. Fresh installs, and upgrades that keep a volume created by
+v2.4.1 or later, require no host-side `chmod`, `chown`, directory creation, or
+other setup commands. A volume first used by v2.4.0 or earlier usually belongs to
+root and needs a [one-time ownership fix](docs/upgrading.md#fix-data-volume-ownership).
 
 The image includes its own `/healthz` health check, so Docker and Compose report
 container health without a `healthcheck` override in the Compose file.
@@ -408,6 +410,7 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 | *"Access may not work right now"*, with `User authorization failed …`. | The app could not verify you through the Pangolin API. Common causes are a missing API key permission (**List Users** is the one most often missed), a wrong token, or an account that is not in `ORG_ID`. | Check the [API key permissions](#api-token-permissions), `PANGOLIN_TOKEN`, and `ORG_ID`. |
 | The startup log shows `[WARN] Pangolin API auth failed at startup`. | The token is wrong or is missing permissions. | Repeat [Step 2](#step-2-create-a-pangolin-api-key). |
 | The startup log shows `[WARN] Pangolin API unreachable at startup`. | `PANGOLIN_URL` is wrong or cannot be reached from the container. | Use the Integration API URL (`https://api.yourdomain.com`), not the dashboard URL. |
+| Check-ins work, but the log shows `[state] failed to save state: [Errno 13] Permission denied: '/data/tmp….tmp'`. The startup log also shows `[WARN] State file directory is not writable: /data`. | The app's user (`100:101`) cannot write to `/data`, usually because the volume was created by v2.4.0 or earlier, which ran as root. Check-ins are kept in memory only, and rules created since the last save may never expire if the app restarts. | Do not restart the container first. Follow [Fix `/data` volume ownership](docs/upgrading.md#fix-data-volume-ownership). |
 
 ### Check-in works but the TV still cannot connect
 
@@ -428,6 +431,9 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 | v3.1.x → v3.2.0 | No new env vars, API permissions, Compose settings, or state-file migration. The bare domain now checks in, and existing `.png`/`.gif` links keep working. If you alert on log lines, see the [behavior changes](docs/upgrading.md#v320-upgrading-from-v31x). Keep the persistent volume and replace the container with the new image once published. Upgrading from v3.0.x? Also follow the next row. |
 | v3.0.0 or v3.0.1 → v3.1.0 | No new env vars, API permissions, or state-file migration for valid `v3.0.x` configs. Review the [pre-flight checks](docs/upgrading.md#pre-flight-checks) (stricter startup validation, fail-closed `/update` JSON status codes, outbound transport & optional `socket-proxy` updates), keep the persistent volume, and replace the container with the new image once published. |
 | v2.x or earlier → v3.x | Complete the [v3.0.0 migration](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x): Badger v1.4.1 or newer, **List Users** permission, and the shared proxy secret. |
+
+If your `/data` volume was first used by v2.4.0 or earlier, also check its
+[ownership](docs/upgrading.md#fix-data-volume-ownership), whichever row applies.
 
 See the [v3.2.0 release notes](docs/releases/v3.2.0.md) and
 [upgrade guide](docs/upgrading.md) for deployment, verification, and rollback.

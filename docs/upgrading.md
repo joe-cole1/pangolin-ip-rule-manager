@@ -13,6 +13,73 @@ lists published versions and their release notes.
 When skipping versions, apply each row between your version and the target
 version, oldest first.
 
+If your `/data` volume was first used by v2.4.0 or earlier, also check its
+ownership, even if you have upgraded since. See
+[Fix `/data` volume ownership](#fix-data-volume-ownership).
+
+## Fix `/data` volume ownership
+
+Images up to v2.4.0 ran as root. Since v2.4.1 the app runs as the non-root user
+`100:101`. Docker does not change the ownership of a volume that already holds
+data, so a volume first used by v2.4.0 or earlier can still belong to root. The
+app then cannot save its state, and logs:
+
+```text
+[WARN] State file directory is not writable: /data
+[state] failed to save state: [Errno 13] Permission denied: '/data/tmp….tmp'
+```
+
+Check-ins still create Pangolin rules, but their records are kept in memory only.
+**Do not restart or recreate the container before fixing this.** A restart loses
+the unsaved records. The app then treats the rules it created as external and
+never deletes them, so those IP addresses keep their access indefinitely.
+
+The commands below assume the container is named `pangolin-ip-rule-manager`. Run
+them on the Docker host while the app is running.
+
+1. Confirm the cause:
+
+   ```sh
+   docker exec pangolin-ip-rule-manager sh -c 'id; ls -lnd /data; ls -ln /data'
+   ```
+
+   Continue if `id` shows `uid=100` and `gid=101`, and `/data` shows owner `0 0`.
+   If `id` shows a different user, do not change the volume. Remove the `user:`
+   override from your Compose configuration or set it to `user: "100:101"`.
+2. Back up the state file. Skip this step if `/data` contains no `state.json`:
+
+   ```sh
+   docker cp pangolin-ip-rule-manager:/data/state.json ./state.json.bak
+   ```
+
+3. Correct the ownership with a temporary container that uses the same image and
+   volume:
+
+   ```sh
+   docker run --rm --user 0:0 --volumes-from pangolin-ip-rule-manager \
+     --entrypoint chown \
+     "$(docker inspect -f '{{.Image}}' pangolin-ip-rule-manager)" \
+     -R 100:101 /data
+   ```
+
+4. Open the check-in page once. Every check-in saves all records held in memory,
+   including those that failed to save earlier. Then repeat the command from
+   step 1. `state.json` should have a current timestamp and owner `100 101`, and
+   the log should show no new `failed to save state` lines. It is now safe to
+   restart the container.
+5. Look for rules left behind by earlier restarts. Compare the IP rules on your
+   managed resources in Pangolin with the saved state:
+
+   ```sh
+   docker exec pangolin-ip-rule-manager cat /data/state.json
+   ```
+
+   The app does not remove an IP rule that is missing from this file or marked
+   `"created_by_us": false`. Delete any such rule that you did not add yourself.
+   A device that still needs access can check in again, but this can take up to
+   `RULES_CACHE_TTL_SECONDS` (one hour by default) to work, because the app
+   caches the rule list.
+
 ## v3.2.0: upgrading from v3.1.x
 
 This release makes the bare domain, such as `https://checkin.yourdomain.com/`,
