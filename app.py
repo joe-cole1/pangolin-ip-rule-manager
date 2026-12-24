@@ -186,6 +186,12 @@ shutdown_event = threading.Event()
 _SHUTDOWN_TIMEOUT_SECONDS = 4.0
 
 
+_VOLUME_OWNERSHIP_FIX_URL = (
+    "https://github.com/joe-cole1/pangolin-ip-rule-manager/"
+    "blob/master/docs/upgrading.md#fix-data-volume-ownership"
+)
+
+
 def _print_warning_banner(*lines: str) -> None:
     """Print a prominent framed warning block to stdout."""
     print()
@@ -1027,11 +1033,19 @@ def self_check():
                 f.write("ok")
             os.remove(test_file)
         except OSError as e:
-            _print_warning_banner(
+            lines = [
                 f"[WARN] State file directory is not writable: {state_dir}",
-                "       State will be lost on restart.",
+                "       State will be lost on restart, and IP rules created until this",
+                "       is fixed may then never expire.",
                 f"       Error: {e}",
-            )
+            ]
+            if isinstance(e, PermissionError):
+                lines += [
+                    "       Volumes first used by v2.4.0 or earlier can still belong to root.",
+                    "       Fix the ownership before restarting this container:",
+                    f"       {_VOLUME_OWNERSHIP_FIX_URL}",
+                ]
+            _print_warning_banner(*lines)
 
     cs_status = (
         f"enabled name='{CROWDSEC_ALLOWLIST_NAME}' bin='{CROWDSEC_CSCLI_BIN}' prefix='{CROWDSEC_CMD_PREFIX}'"
