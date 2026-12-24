@@ -6,6 +6,7 @@ lists published versions and their release notes.
 
 | Upgrade path | Migration required |
 |---|---|
+| v3.2.0 → v3.2.1 | None. Before you recreate the container, [check that the app can save its state](#before-you-upgrade-to-v321). |
 | v3.1.x → v3.2.0 | None. No new environment variables, API permissions, Compose settings, or state-file changes. Review the behavior changes and verification steps below. |
 | v3.0.0 or v3.0.1 → v3.1.0 | No breaking schema or API permission changes for valid v3.0.x configs. Review the pre-flight checks, deployment, and verification steps below. |
 | v2.x or earlier → v3.x | Complete the v3.0.0 breaking changes below before replacing the container. |
@@ -79,6 +80,34 @@ them on the Docker host while the app is running.
    A device that still needs access can check in again, but this can take up to
    `RULES_CACHE_TTL_SECONDS` (one hour by default) to work, because the app
    caches the rule list.
+
+## v3.2.1: upgrading from v3.2.0
+
+This release makes the startup warning for an unwritable `/data` volume explain
+the risk and link to the fix. Nothing else in the app changes. It does not repair
+the volume: the app runs without root and cannot change root-owned files.
+
+### Before you upgrade to v3.2.1
+
+Recreating the container deletes its logs and any records it could not save, so
+check first:
+
+```sh
+docker logs pangolin-ip-rule-manager 2>&1 | grep -E "State file directory is not writable|failed to save state"
+```
+
+- **No output:** upgrade as usual.
+- **Any output:** follow [Fix `/data` volume ownership](#fix-data-volume-ownership)
+  before upgrading, including its last step, which finds rules left behind by
+  earlier restarts.
+
+### Deploy, verify, and roll back v3.2.1
+
+Follow the [Deploy](#deploy) steps in the v3.1.0 section, using the image
+`ghcr.io/joe-cole1/pangolin-ip-rule-manager:3.2.1` once it is published. Startup
+logs should not contain `State file directory is not writable`. To return to
+v3.2.0, follow the [Roll back](#roll-back) steps; no state-format conversion is
+needed.
 
 ## v3.2.0: upgrading from v3.1.x
 

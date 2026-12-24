@@ -1,5 +1,7 @@
 """Application-level unit and integration tests for app.py."""
 
+import builtins
+import errno
 import http.client
 import json
 import threading
@@ -1544,6 +1546,34 @@ def test_self_check_empty_token_warns_not_raises(
     app.self_check()  # must not raise
     out = capsys.readouterr().out
     assert "PANGOLIN_TOKEN" in out
+
+
+@pytest.mark.parametrize(
+    ("error_number", "shows_ownership_fix"),
+    [(errno.EACCES, True), (errno.EROFS, False)],
+)
+def test_self_check_unwritable_state_dir_warns_not_raises(
+    monkeypatch, app_module, capsys, tmp_path, error_number, shows_ownership_fix
+):
+    """Unwritable state dir → warning; only permission errors link the ownership fix."""
+    app = app_module
+    monkeypatch.setattr(app, "PANGOLIN_URL", "https://pg.test")
+    monkeypatch.setattr(app, "RESOURCE_IDS", [5])
+    monkeypatch.setattr(app, "PANGOLIN_TOKEN", "some-token")
+    monkeypatch.setattr(app, "STATE_FILE", str(tmp_path / "state.json"))
+    real_open = builtins.open
+
+    def fake_open(file, *args, **kwargs):
+        if str(file).endswith(".write_test"):
+            raise OSError(error_number, "simulated", str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    app.self_check()  # must not raise
+    out = capsys.readouterr().out
+    assert f"State file directory is not writable: {tmp_path}" in out
+    assert "never expire" in out
+    assert ("upgrading.md#fix-data-volume-ownership" in out) is shows_ownership_fix
 
 
 def test_self_check_empty_org_id_warns_not_raises(
