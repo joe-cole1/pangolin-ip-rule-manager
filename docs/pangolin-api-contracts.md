@@ -40,9 +40,11 @@ validation. Existing tests include `test_retry_aborts_immediately_on_401`,
 The real HTTP handler checks the proxy secret before recording state or making
 API calls. It accepts exactly one canonical `Remote-User-Id` and `Remote-User`
 header each. Missing, duplicate, padded, or oversized values fail closed.
-Requests with a valid proxy secret may record `last_seen` before identity
-authorization; an empty `resources` map is intentional and is not an access
-grant. HTTP 200/image delivery alone is also not evidence of authorization.
+Requests with a valid proxy secret may create an entry with `last_seen` before
+identity authorization; an empty `resources` map is intentional and is not an
+access grant. Rejected requests never renew `last_seen` on an existing entry,
+because that would postpone its expiry. HTTP 200/image delivery alone is also
+not evidence of authorization.
 
 Test anchors include `test_proxy_secret_missing_header_rejected`,
 `test_proxy_secret_wrong_header_rejected`, `test_identity_header_rejects_duplicate_values`,

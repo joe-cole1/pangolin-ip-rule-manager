@@ -476,6 +476,16 @@ def _is_identity_denial_error(exc: Exception, org_id: str, user_id: str) -> bool
     return msg == f"User {user_id!r} not found in org {org_id!r}"
 
 
+def _renew_last_seen(ip: str) -> None:
+    """Renew an existing entry after an authorized check-in. Caller holds the IP lock."""
+    with state_lock:
+        rec = state.get(ip)
+        if not isinstance(rec, dict):
+            return
+        rec["last_seen"] = now_utc_iso()
+    save_state()
+
+
 def add_ip_to_targets(ip: str, remote_user_id: str = "", remote_user: str = "") -> dict:
     """Add/allow this IP across configured targets (Pangolin, CrowdSec, etc.).
     Requires the Remote-User-Id and Remote-User values forwarded by Pangolin.
@@ -513,6 +523,7 @@ def add_ip_to_targets(ip: str, remote_user_id: str = "", remote_user: str = "") 
     cache_key = (ip, remote_user_id, remote_user)
     with _get_ip_lock(ip):
         # Skip API fan-out if this IP was successfully processed recently for this user
+        cached_result = None
         if RATE_LIMIT_SECONDS > 0:
             with _api_rate_limit_lock:
                 entry = _api_rate_limit.get(cache_key)
@@ -522,7 +533,11 @@ def add_ip_to_targets(ip: str, remote_user_id: str = "", remote_user: str = "") 
                         f"for user_id {sanitize_for_log(remote_user_id)!r} "
                         "— returning cached result"
                     )
-                    return copy.deepcopy(entry[1])
+                    cached_result = copy.deepcopy(entry[1])
+        if cached_result is not None:
+            # Renew under the IP lock so cleanup cannot expire the rule in between
+            _renew_last_seen(ip)
+            return cached_result
 
         ctx = make_pangolin_context()
         try:

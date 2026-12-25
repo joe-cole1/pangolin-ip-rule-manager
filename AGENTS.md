@@ -220,8 +220,9 @@ These apply to every session. Do not deviate without explicit instruction.
 - **Fail-closed everywhere.** If the proxy secret is absent or invalid, either
   identity header is absent or malformed, the header pair does not match Pangolin,
   or any Pangolin API call fails, nothing is whitelisted and no resources are written to state.
-  (`last_seen` is stamped before auth so the request is logged, but `resources`
-  remains empty. This is intentional and must be preserved.)
+  (An IP with no state entry gets one before auth, with `last_seen` and empty
+  `resources`, so the request is logged. An existing entry must not be changed
+  before auth: `last_seen` drives expiry. Both are intentional and must be preserved.)
 - **OR logic for access.** A user is authorised for a resource if their role
   matches OR they are directly assigned. Both paths must be checked.
   This mirrors Pangolin's `isUserAllowedToAccessResource()`.
@@ -303,7 +304,8 @@ OS-controlled, not caller-controlled).
 2. Exactly one non-empty `Remote-User-Id` and one non-empty `Remote-User` must be
    present (set by Badger v1.4.1+ after Pangolin user authentication).
    Absent, duplicated, or malformed → fail-closed. No rules are created; no resources are written to state.
-   (`last_seen` is stamped for logging purposes, but `resources` stays empty.)
+   (A new IP is recorded with `last_seen` and empty `resources` for logging. An
+   existing entry's `last_seen` is not renewed.)
 3. `pg_filter_resources_for_user` searches the organization `List Users`
    endpoint using `Remote-User`. The result's permanent `id` and `username`
    must exactly match `Remote-User-Id` and `Remote-User` before current roles

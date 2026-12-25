@@ -2540,3 +2540,115 @@ def test_update_html_calls_now_utc_iso_once(monkeypatch, temp_state_file):
     assert len(now_calls) == 1
     assert app.state["1.2.3.4"]["last_seen"] == fixed_iso
     assert fixed_iso in body
+
+
+_EXPIRED_ISO = "2000-01-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        {"9": {"created_by_us": True, "rule_id": 42}},
+        # CrowdSec can hold an entry while Pangolin rule creation failed.
+        {},
+    ],
+    ids=["active_rule", "crowdsec_only"],
+)
+@pytest.mark.parametrize(
+    ("path", "client_ip"),
+    [
+        ("/", "1.2.3.4"),
+        ("/checkin.png", "1.2.3.4"),
+        ("/checkin.gif", "1.2.3.4"),
+        ("/update?ip=1.2.3.4", "8.8.8.8"),
+    ],
+)
+def test_rejected_checkin_does_not_postpone_expiry(
+    monkeypatch, temp_state_file, path, client_ip, resources
+):
+    app = reload_app(
+        monkeypatch, temp_state_file, resource_ids="9", update_enabled=True
+    )
+    ip = "1.2.3.4"
+    with app.state_lock:
+        app.state.clear()
+        app.state[ip] = {"last_seen": _EXPIRED_ISO, "resources": dict(resources)}
+
+    deleted = []
+    expired = []
+    monkeypatch.setattr(
+        app,
+        "delete_ip_rule_if_created_by_us",
+        lambda ip_arg, rid: deleted.append((ip_arg, rid)) or True,
+    )
+    monkeypatch.setattr(app, "expire_ip_from_targets", expired.append)
+
+    with start_server(app.ImageRequestHandler) as (_httpd, port):
+        _get(port, path, {"X-Real-IP": client_ip})
+
+    with app.state_lock:
+        assert app.state[ip] == {"last_seen": _EXPIRED_ISO, "resources": resources}
+
+    app.cleanup_old_ips()
+
+    assert deleted == [(ip, int(rid)) for rid in resources]
+    assert expired == [ip]
+    with app.state_lock:
+        assert ip not in app.state
+
+
+def test_rejected_checkin_during_cleanup_does_not_abort_expiry(
+    monkeypatch, temp_state_file
+):
+    app = reload_app(monkeypatch, temp_state_file, resource_ids="9,10")
+    ip = "1.2.3.4"
+    with app.state_lock:
+        app.state.clear()
+        app.state[ip] = {
+            "last_seen": _EXPIRED_ISO,
+            "resources": {"9": {"created_by_us": True}, "10": {"created_by_us": True}},
+        }
+
+    deleted = []
+    with start_server(app.ImageRequestHandler) as (_httpd, port):
+
+        def fake_delete(_ip, rid):
+            _get(port, "/", {"X-Real-IP": ip})
+            deleted.append(rid)
+            return True
+
+        monkeypatch.setattr(app, "delete_ip_rule_if_created_by_us", fake_delete)
+        app.cleanup_old_ips()
+
+    assert deleted == [9, 10]
+    with app.state_lock:
+        assert ip not in app.state
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["full", "rate_limited"])
+def test_authorized_checkin_renews_existing_entry(monkeypatch, temp_state_file, cached):
+    app = reload_app(
+        monkeypatch, temp_state_file, resource_ids="9", update_enabled=True
+    )
+    auth_headers = configure_authorized_update_user(monkeypatch, app)
+    monkeypatch.setattr(app, "RATE_LIMIT_SECONDS", 300)
+    ip = "1.2.3.4"
+
+    with start_server(app.ImageRequestHandler) as (_httpd, port):
+        if cached:
+            _get(port, f"/update?ip={ip}", auth_headers)
+
+            def unexpected_call(*_args, **_kwargs):
+                raise AssertionError("Rate-limited check-in must not call Pangolin")
+
+            monkeypatch.setattr(app, "http_json", unexpected_call)
+        with app.state_lock:
+            app.state.setdefault(ip, {"resources": {}})["last_seen"] = _EXPIRED_ISO
+        resp, _body = _get(port, f"/update?ip={ip}", auth_headers)
+
+    assert resp.status == 200
+    with app.state_lock:
+        assert app.state[ip]["last_seen"] != _EXPIRED_ISO
+        renewed = app.state[ip]["last_seen"]
+    with open(temp_state_file, encoding="utf-8") as f:
+        assert json.load(f)[ip]["last_seen"] == renewed

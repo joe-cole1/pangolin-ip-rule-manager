@@ -710,15 +710,16 @@ def create_image_request_handler(ctx: RequestHandlerContext):
             remote_user_id: str,
             remote_user: str,
         ) -> tuple[str, dict[str, Any]]:
-            # Record last_seen before auth/targets so rejected requests stay audited
-            # with an empty resources mapping.
+            # Record unknown IPs before auth/targets so rejected requests stay audited
+            # with an empty resources mapping. Never touch an existing entry here:
+            # last_seen drives expiry, so only an authorized check-in may renew it.
             now_iso = ctx.now_utc_iso()
             with ctx.state_lock:
-                rec = ctx.state.setdefault(
-                    target_ip, {"last_seen": now_iso, "resources": {}}
-                )
-                rec["last_seen"] = now_iso
-            ctx.save_state()
+                is_new = target_ip not in ctx.state
+                if is_new:
+                    ctx.state[target_ip] = {"last_seen": now_iso, "resources": {}}
+            if is_new:
+                ctx.save_state()
 
             try:
                 results = ctx.add_ip_to_targets(
