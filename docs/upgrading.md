@@ -6,6 +6,7 @@ lists published versions and their release notes.
 
 | Upgrade path | Migration required |
 |---|---|
+| v3.2.1 → v3.2.2 | None. This is a security fix, so upgrade as soon as you can. |
 | v3.2.0 → v3.2.1 | None. Before you recreate the container, [check that the app can save its state](#before-you-upgrade-to-v321). |
 | v3.1.x → v3.2.0 | None. No new environment variables, API permissions, Compose settings, or state-file changes. Review the behavior changes and verification steps below. |
 | v3.0.0 or v3.0.1 → v3.1.0 | No breaking schema or API permission changes for valid v3.0.x configs. Review the pre-flight checks, deployment, and verification steps below. |
@@ -80,6 +81,24 @@ them on the Docker host while the app is running.
    A device that still needs access can check in again, but this can take up to
    `RULES_CACHE_TTL_SECONDS` (one hour by default) to work, because the app
    caches the rule list.
+
+## v3.2.2: upgrading from v3.2.1
+
+This security release stops rejected check-ins from extending an IP address's
+existing access. See
+[GHSA-2x95-x3x2-j52f](https://github.com/joe-cole1/pangolin-ip-rule-manager/security/advisories/GHSA-2x95-x3x2-j52f)
+for the affected versions and impact.
+
+Follow the [Deploy](#deploy) steps in the v3.1.0 section, using the image
+`ghcr.io/joe-cole1/pangolin-ip-rule-manager:3.2.2` once it is published. Then check
+in as an authorized user to confirm that access still works.
+
+Upgrading does not immediately remove access that was already extended. Without
+another authorized check-in, it expires after `RETENTION_MINUTES` (one day by
+default) and is removed by the next cleanup run.
+
+To return to v3.2.1, follow the [Roll back](#roll-back) steps; no state-format
+conversion is needed. Rolling back brings the flaw back.
 
 ## v3.2.1: upgrading from v3.2.0
 
