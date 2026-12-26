@@ -221,7 +221,9 @@ These apply to every session. Do not deviate without explicit instruction.
 - **Linter:** ruff. Run `ruff check .` before presenting changes.
 - **Fail-closed everywhere.** If the proxy secret is absent or invalid, either
   identity header is absent or malformed, the header pair does not match Pangolin,
-  or any Pangolin API call fails, nothing is whitelisted and no resources are written to state.
+  or any Pangolin authorization call fails, nothing is whitelisted and no resources are written to state.
+  For an authorised user, `created_by_us: true` is saved before each rule is created. It is
+  withdrawn only once Pangolin is known not to have created the rule.
   (An IP with no state entry gets one before auth, with `last_seen` and empty
   `resources`, so the request is logged. An existing entry must not be changed
   before auth: `last_seen` drives expiry. Both are intentional and must be preserved.)
@@ -326,9 +328,15 @@ State persists to `STATE_FILE` as JSON. Each IP entry records `last_seen`
 The cleanup thread runs every `CLEANUP_INTERVAL_MINUTES`. Pangolin rules are
 only deleted if `created_by_us: true` — targeting the stored `rule_id` when
 present, or falling back to active `IP` / `ACCEPT` rules matching the canonical
-IP for legacy entries without `rule_id`. If deletion fails, the record is
+IP for entries without `rule_id`. If deletion fails, the record is
 retained and retried next cycle. CrowdSec expiration is always attempted
 regardless of `created_by_us`.
+
+`ensure_ip_rule` saves `created_by_us: true` before it creates a rule, so a crash or
+a lost reply cannot leave a rule that cleanup does not own. After a failed attempt it
+looks for the rule before trying again, and stores no `rule_id`, so cleanup removes
+every active `IP` / `ACCEPT` rule for that IP on that resource. Do not store a
+`rule_id` or skip the check in that case.
 
 When `ensure_ip_rule` finds a pre-existing rule in Pangolin (created externally
 or from a previous run), it records `created_by_us: false` and calls

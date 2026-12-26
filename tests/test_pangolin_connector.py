@@ -5,6 +5,7 @@ Pangolin instance or network access is required.
 """
 
 import contextlib
+import copy
 import threading
 import time as _time_mod
 
@@ -540,7 +541,7 @@ def test_pangolin_connectors_reject_malformed_list_elements(monkeypatch):
     ],
 )
 def test_ensure_ip_rule_rejects_unsuccessful_put_response(monkeypatch, bad_put_resp):
-    """PUT /rule returning raw/success=False fails closed and writes no state/cache."""
+    """PUT /rule returning raw/success=False fails closed and leaves no state/cache."""
     monkeypatch.setattr(_time_mod, "sleep", lambda _: None)
     state = {}
     cache = {}
@@ -559,7 +560,7 @@ def test_ensure_ip_rule_rejects_unsuccessful_put_response(monkeypatch, bad_put_r
 
     assert state == {}
     assert "1.2.3.4" not in cache[5]["ip_set"]
-    assert save_calls == []
+    assert len(save_calls) == 2, "Ownership is saved before the PUT, then withdrawn"
 
 
 @pytest.mark.parametrize(
@@ -1206,3 +1207,170 @@ def test_get_resource_no_token_raises():
     ctx = _make_pg_ctx(token="")
     with pytest.raises(RuntimeError, match="PANGOLIN_TOKEN"):
         pangolin_connector.get_resource(ctx, 5)
+
+
+class FakePangolin:
+    """In-memory rules API whose PUT replies can fail before or after creation."""
+
+    def __init__(self, *faults):
+        self.rules = []
+        self.faults = list(faults)
+        self.list_error = None
+        self.puts = 0
+
+    def add_rule(self, value):
+        self.rules.append(
+            {
+                "ruleId": 100 + len(self.rules),
+                "match": "IP",
+                "action": "ACCEPT",
+                "enabled": True,
+                "value": value,
+            }
+        )
+
+    def __call__(self, method, url, body=None):
+        if method == "GET":
+            if self.list_error:
+                raise self.list_error
+            return {"success": True, "data": {"rules": list(self.rules)}}
+        if method == "DELETE":
+            rule_id = int(url.rsplit("/", 1)[1])
+            self.rules = [r for r in self.rules if r["ruleId"] != rule_id]
+            return {"success": True}
+        self.puts += 1
+        created, error = self.faults.pop(0) if self.faults else (True, None)
+        if created:
+            self.add_rule(body["value"])
+        if error:
+            raise error
+        return {"success": True, "data": {"ruleId": self.rules[-1]["ruleId"]}}
+
+
+LOST_REPLY = RuntimeError("Network error: timed out")
+SERVER_ERROR = RuntimeError("HTTP 500 Internal Server Error")
+GATEWAY_TIMEOUT = RuntimeError("HTTP 504 Gateway Timeout")
+
+
+def _expire(ctx, ip="1.2.3.4", rid=5):
+    """Delete the rule as cleanup does: only if the state says it is ours."""
+    entry = ctx.state.get(ip, {}).get("resources", {}).get(str(rid), {})
+    assert entry.get("created_by_us") is True
+    assert pangolin_connector.delete_ip_rule_if_created_by_us(ctx, ip, rid) is True
+
+
+@pytest.mark.parametrize("error", [LOST_REPLY, SERVER_ERROR])
+def test_lost_create_reply_does_not_create_a_duplicate(monkeypatch, error):
+    """The rule was created but the reply failed: adopt it instead of retrying."""
+    monkeypatch.setattr(_time_mod, "sleep", lambda _: None)
+    pangolin = FakePangolin((True, error))
+    ctx = _make_pg_ctx(http_json=pangolin)
+
+    pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+
+    assert pangolin.puts == 1
+    assert len(pangolin.rules) == 1
+    # No rule_id: cleanup must match by IP to also catch a late duplicate.
+    assert ctx.state["1.2.3.4"]["resources"]["5"] == {"created_by_us": True}
+    pangolin.add_rule("1.2.3.4")
+    _expire(ctx)
+    assert pangolin.rules == []
+
+
+def test_lost_reply_on_last_attempt_is_still_found(monkeypatch):
+    monkeypatch.setattr(_time_mod, "sleep", lambda _: None)
+    pangolin = FakePangolin(
+        (False, LOST_REPLY), (False, LOST_REPLY), (True, LOST_REPLY)
+    )
+    ctx = _make_pg_ctx(http_json=pangolin)
+
+    pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+
+    assert pangolin.puts == 3
+    assert len(pangolin.rules) == 1
+    _expire(ctx)
+    assert pangolin.rules == []
+
+
+@pytest.mark.parametrize("error", [LOST_REPLY, GATEWAY_TIMEOUT])
+def test_rule_appearing_after_failed_checkin_stays_owned(monkeypatch, error):
+    """All replies are lost and the rule appears late: cleanup still owns it."""
+    monkeypatch.setattr(_time_mod, "sleep", lambda _: None)
+    pangolin = FakePangolin(*[(False, error)] * 3)
+    ctx = _make_pg_ctx(http_json=pangolin)
+
+    with pytest.raises(RuntimeError, match="1/1"):
+        pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+    assert ctx.state["1.2.3.4"]["resources"]["5"] == {"created_by_us": True}
+    assert 5 not in ctx.rules_cache, "The next check-in must fetch the live rules"
+
+    pangolin.add_rule("1.2.3.4")
+    pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+    assert pangolin.puts == 3, "The next check-in must not create a duplicate"
+    _expire(ctx)
+    assert pangolin.rules == []
+
+
+def test_claim_is_kept_when_the_outcome_cannot_be_checked(monkeypatch):
+    monkeypatch.setattr(_time_mod, "sleep", lambda _: None)
+    pangolin = FakePangolin((True, SERVER_ERROR))
+    ctx = _make_pg_ctx(
+        http_json=pangolin,
+        rules_cache={5: {"ts": _time_mod.monotonic(), "ip_set": set()}},
+    )
+    pangolin.list_error = SERVER_ERROR
+
+    with pytest.raises(RuntimeError, match="1/1"):
+        pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+
+    assert pangolin.puts == 1, "Never retry without checking for the rule first"
+    pangolin.list_error = None
+    _expire(ctx)
+    assert pangolin.rules == []
+
+
+def test_ownership_is_saved_before_the_rule_is_created():
+    """If the app stops right after the PUT, the state on disk owns the rule."""
+    saved = []
+    on_disk_at_put = []
+    pangolin = FakePangolin()
+
+    def http_json(method, url, body=None):
+        if method == "PUT":
+            on_disk_at_put.append(saved[-1])
+        return pangolin(method, url, body)
+
+    old = "2024-01-01T00:00:00+00:00"
+    state = {"1.2.3.4": {"last_seen": old, "resources": {}}}
+    ctx = _make_pg_ctx(http_json=http_json, state=state)
+    ctx.save_state = lambda: saved.append(copy.deepcopy(state))
+
+    pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+
+    # The claim itself must not renew the expiry timer.
+    assert on_disk_at_put == [
+        {"1.2.3.4": {"last_seen": old, "resources": {"5": {"created_by_us": True}}}}
+    ]
+    assert state["1.2.3.4"]["resources"]["5"] == {
+        "created_by_us": True,
+        "rule_id": 100,
+    }
+
+
+def test_rejected_creation_restores_the_previous_record(monkeypatch):
+    monkeypatch.setattr(_time_mod, "sleep", lambda _: None)
+    record = {
+        "last_seen": "2024-01-01T00:00:00+00:00",
+        "resources": {
+            "5": {"created_by_us": False},
+            "6": {"created_by_us": True, "rule_id": 7},
+        },
+    }
+    pangolin = FakePangolin((False, RuntimeError("HTTP 403 Forbidden")))
+    ctx = _make_pg_ctx(http_json=pangolin, state={"1.2.3.4": copy.deepcopy(record)})
+
+    with pytest.raises(RuntimeError, match="1/1"):
+        pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
+
+    assert pangolin.puts == 1
+    assert ctx.state == {"1.2.3.4": record}

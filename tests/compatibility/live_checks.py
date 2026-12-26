@@ -276,6 +276,41 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
         print("PASS Duplicate prevention: fresh enumeration and simulated restart")
         print("PASS Rule deletion: TTL cleanup, state consistency and repeated cleanup")
 
+        # Pangolin creates the rule, but the application never receives the reply.
+        ip = "192.0.2.12"
+        real_http_json = app.http_json
+        lost_replies = []
+
+        def lose_first_create_reply(method, url, body=None):
+            response = real_http_json(method, url, body)
+            if method == "PUT" and not lost_replies:
+                lost_replies.append(url)
+                raise RuntimeError("Network error: simulated lost reply")
+            return response
+
+        app.http_json = lose_first_create_reply
+        try:
+            result = checkin(ip, "role")
+        finally:
+            app.http_json = real_http_json
+        require(
+            len(lost_replies) == 1
+            and result["pangolin"]["ok"] is True
+            and len(matching(role_resource, ip)) == 1,
+            "Lost creation reply caused a duplicate or failed registration",
+        )
+        app.state.clear()
+        app.rules_cache.clear()
+        app.load_state()
+        expire()
+        require(
+            snapshot() == original and ip not in app.state,
+            "Lost creation reply left an orphaned rule",
+        )
+        print(
+            "PASS Lost creation reply: no duplicate, owned rule expires after restart"
+        )
+
         require(
             checkin(external_ip, "role")["pangolin"]["ok"] is True,
             "Existing-rule registration failed",

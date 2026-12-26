@@ -745,7 +745,7 @@ Upstream changes: [request and response headers (#3172)](https://github.com/fosr
 - **IP validation:** IPs from `X-Real-IP` and `X-Forwarded-For` are validated and must be globally routable. The socket address fallback is not validated, as it is controlled by the OS/kernel rather than the caller.
 - **Header redaction and log sanitization:** `Authorization`, `Proxy-Authorization`, `X-Proxy-Secret`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`, and any header name containing `cookie`, `secret`, `token`, `auth`, `api-key`, `apikey`, or `password` are redacted in debug log output, and control characters / Unicode line separators are sanitized before logging.
 - **Secrets:** All credentials should be stored in a secrets manager (e.g., Bitwarden) and injected at runtime. Never hardcode them in compose files or Dockerfiles.
-- **Scope of deletions:** The service only deletes Pangolin rules it created itself. It will never touch rules that existed before it ran.
+- **Scope of deletions:** The service only deletes Pangolin rules it created itself. It leaves rules that existed before it ran alone, with one rare exception: if a request to create a rule fails without a clear answer, the app cannot tell which rule is its own. When that access expires, it removes every active IP allow rule for that address on that resource.
 - **Docker socket:** Only required for CrowdSec integration (`docker exec crowdsec cscli ...`). Use the isolated socket proxy in `docker-compose.yml`, which accepts only this app's `cscli` commands; mounting the raw socket read-only does not restrict Docker API operations.
 
 ---

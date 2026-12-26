@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import copy
 import ipaddress
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -175,6 +177,32 @@ def _lookup_target_rule_id(
         return None
 
 
+def _fetch_active_ip_set(
+    ctx: PangolinContext, rid: int, *, attempts: int = 3
+) -> set[str]:
+    """Fetch the canonical IPs that currently have an active ACCEPT rule."""
+    rules_resp = _retry(
+        lambda: ctx.http_json("GET", f"{ctx.url}/v1/resource/{rid}/rules?limit=10000"),
+        attempts=attempts,
+        label=f"GET rules resource={rid}",
+    )
+    rules = _extract_rules_list(rules_resp, f"GET rules resource={rid}")
+    ip_set: set[str] = set()
+    for r in rules:
+        if (
+            r.get("match") == "IP"
+            and r.get("action") == "ACCEPT"
+            and r.get("enabled") is True
+        ):
+            v = r.get("value")
+            canonical = _canonicalize_ip(v)
+            if canonical is not None:
+                ip_set.add(canonical)
+            elif isinstance(v, str):
+                print(f"[pangolin] ignoring invalid IP value in rules response: {v!r}")
+    return ip_set
+
+
 def get_ip_set_for_resource_cached(ctx: PangolinContext, rid: int) -> set[str]:
     """Return a set of canonical IPs that currently have an active ACCEPT rule
     for the resource. Uses a monotonic TTL cache to avoid frequent GET calls.
@@ -194,28 +222,103 @@ def get_ip_set_for_resource_cached(ctx: PangolinContext, rid: int) -> set[str]:
 
     # Refresh from Pangolin
     print(f"[pangolin] refreshing rules for resource {rid}")
-    rules_resp = _retry(
-        lambda: ctx.http_json("GET", f"{ctx.url}/v1/resource/{rid}/rules?limit=10000"),
-        label=f"GET rules resource={rid}",
-    )
-    rules = _extract_rules_list(rules_resp, f"GET rules resource={rid}")
-    ip_set: set[str] = set()
-    for r in rules:
-        if (
-            r.get("match") == "IP"
-            and r.get("action") == "ACCEPT"
-            and r.get("enabled") is True
-        ):
-            v = r.get("value")
-            canonical = _canonicalize_ip(v)
-            if canonical is not None:
-                ip_set.add(canonical)
-            elif isinstance(v, str):
-                print(f"[pangolin] ignoring invalid IP value in rules response: {v!r}")
+    ip_set = _fetch_active_ip_set(ctx, rid)
     refreshed_at = time.monotonic()
     with ctx.state_lock:
         ctx.rules_cache[rid] = {"ts": refreshed_at, "ip_set": ip_set}
     return ip_set
+
+
+def _claim_rule(ctx: PangolinContext, ip: str, rid: int) -> dict[str, Any] | None:
+    """Persist ownership of a rule that is about to be created, so cleanup still
+    removes it if the app stops or Pangolin's reply is lost. Does not renew
+    last_seen. Returns a copy of the previous IP record (None if absent)."""
+    with ctx.state_lock:
+        previous = copy.deepcopy(ctx.state.get(ip))
+        rec = ctx.state.setdefault(
+            ip, {"last_seen": ctx.now_utc_iso(), "resources": {}}
+        )
+        rec["resources"][str(rid)] = {"created_by_us": True}
+    ctx.save_state()
+    return previous
+
+
+def _release_claim(
+    ctx: PangolinContext, ip: str, previous: dict[str, Any] | None
+) -> None:
+    """Undo _claim_rule once Pangolin is known not to have created the rule."""
+    with ctx.state_lock:
+        if previous is None:
+            ctx.state.pop(ip, None)
+        else:
+            ctx.state[ip] = previous
+    ctx.save_state()
+
+
+_RULE_FOUND = object()
+# HTTP 502 and 504 come from a reverse proxy in front of Pangolin.
+_PANGOLIN_REPLY_RE = re.compile(r"HTTP (?!502|504)\d{3}\b")
+
+
+def _create_rule(
+    ctx: PangolinContext, ip: str, canonical_ip: str, rid: int
+) -> int | None:
+    """Create the bypass rule without ever leaving one that cleanup does not own.
+
+    A failed request may still have created the rule (e.g. a lost reply), so later
+    attempts look for it first. Returns the rule ID only if the first attempt
+    succeeded; otherwise cleanup must match by IP, to also catch a late duplicate.
+    Raises if the rule could not be confirmed.
+    """
+    label = f"PUT rule ip={canonical_ip} resource={rid}"
+    payload = {
+        "action": "ACCEPT",
+        "match": "IP",
+        "value": canonical_ip,
+        "priority": ctx.rule_priority,
+        "enabled": True,
+    }
+    previous = _claim_rule(ctx, ip, rid)
+    failures: list[str] = []
+
+    def rule_exists() -> bool:
+        return canonical_ip in _fetch_active_ip_set(ctx, rid, attempts=1)
+
+    def attempt() -> object:
+        if failures and rule_exists():
+            return _RULE_FOUND
+        try:
+            return ctx.http_json("PUT", f"{ctx.url}/v1/resource/{rid}/rule", payload)
+        except Exception as e:
+            failures.append(str(e))
+            raise
+
+    try:
+        resp = _retry(attempt, label=label)
+        if resp is not _RULE_FOUND:
+            rule_id = _extract_created_rule_id(_require_api_success(resp, label))
+            return None if failures else rule_id
+    except Exception:
+        try:
+            exists = rule_exists()
+        except Exception as e:  # noqa: BLE001
+            print(f"[pangolin] could not check for a rule after failed {label}: {e}")
+            exists = None
+        if not exists:
+            # Unless Pangolin itself replied, it may still be processing the request.
+            replied = all(_PANGOLIN_REPLY_RE.match(failure) for failure in failures)
+            if exists is False and replied:
+                _release_claim(ctx, ip, previous)
+            else:
+                # Make the next check-in look for a rule that appeared late.
+                with ctx.state_lock:
+                    ctx.rules_cache.pop(rid, None)
+            raise
+    print(
+        f"[pangolin] found rule for IP {canonical_ip} on resource {rid} "
+        "after a failed create request"
+    )
+    return None
 
 
 def ensure_ip_rule(ctx: PangolinContext, ip: str) -> None:
@@ -239,21 +342,7 @@ def ensure_ip_rule(ctx: PangolinContext, ip: str) -> None:
                 )
                 continue
             # 2) create rule
-            payload = {
-                "action": "ACCEPT",
-                "match": "IP",
-                "value": canonical_ip,
-                "priority": ctx.rule_priority,
-                "enabled": True,
-            }
-            put_resp = _retry(
-                lambda r=rid, p=payload: ctx.http_json(
-                    "PUT", f"{ctx.url}/v1/resource/{r}/rule", p
-                ),
-                label=f"PUT rule ip={canonical_ip} resource={rid}",
-            )
-            _require_api_success(put_resp, f"PUT rule ip={canonical_ip} resource={rid}")
-            created_rule_id = _extract_created_rule_id(put_resp)
+            created_rule_id = _create_rule(ctx, ip, canonical_ip, rid)
             print(f"[pangolin] created rule for IP {canonical_ip} on resource {rid}")
             # Update cache to include newly created rule
             with ctx.state_lock:
