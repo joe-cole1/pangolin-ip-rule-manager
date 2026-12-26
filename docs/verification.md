@@ -22,6 +22,12 @@ the running service loaded persisted state. No live upstream authorization or
 Pangolin/CrowdSec rule changes are exercised. The container and test volume are
 removed on completion or failure.
 
+CI then runs `scripts/socket_proxy_smoke.py`, which enables the `socket-proxy`
+service from `docker-compose.yml` and sends requests through it with the image's own
+Docker CLI. The allowlist commands must work, and other Docker requests must get HTTP
+403. A stub container named `crowdsec` replaces CrowdSec, so run this only on a
+machine without containers named `crowdsec` or `socket-proxy`.
+
 To repeat locally with Docker and a host Python interpreter:
 
 ```sh
@@ -35,6 +41,7 @@ python -m pytest
 
 docker buildx build --load --platform linux/amd64 -t pangolin-smoke:amd64 .
 python3 scripts/image_smoke.py --image pangolin-smoke:amd64 --platform linux/amd64
+python3 scripts/socket_proxy_smoke.py --image pangolin-smoke:amd64
 ```
 
 Use `linux/arm64` and `pangolin-smoke:arm64` for an arm64 host (or a Docker engine
