@@ -679,11 +679,12 @@ State is stored as JSON at `STATE_FILE` (default `/data/state.json`). Mount a na
 
 ## Pangolin Compatibility
 
-Live Integration API compatibility is verified against real disposable Pangolin containers (both CE and unlicensed EE) across **Pangolin 1.24.0 through 1.27.2**. The [v3.0.0 prerequisites](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x) — including Badger **v1.4.1 or newer**, **List Users** permission, and `PROXY_SHARED_SECRET` — apply to all versions below.
+Live Integration API compatibility is verified against real disposable Pangolin containers (both CE and unlicensed EE) across **Pangolin 1.24.0 through 1.28.3**. The [v3.0.0 prerequisites](docs/upgrading.md#v300-breaking-changes-upgrading-from-v2x) — including Badger **v1.4.1 or newer**, **List Users** permission, and `PROXY_SHARED_SECRET` — apply to all versions below.
 
 | Pangolin version | Editions | Scope verified | Evidence |
 |---|---|---|---|
-| `1.27.2` (latest tested) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run #56](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760) |
+| `1.28.3` (latest tested) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run #77](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/51979452707) |
+| `1.27.2` | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run #56](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760) |
 | `1.26.0` | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
 | `1.24.0` (baseline) | CE, EE | All 8 Integration API contracts, auth, rule CRUD & cleanup (digest-pinned CE baseline) | [CI run](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166) |
 

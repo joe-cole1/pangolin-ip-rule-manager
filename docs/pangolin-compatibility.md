@@ -1,6 +1,7 @@
 # Pangolin compatibility testing
 
-Validated on GitHub-hosted Ubuntu against Pangolin 1.24.0, 1.26.0, and 1.27.2 (CE and EE).
+Validated on GitHub-hosted Ubuntu against Pangolin 1.24.0, 1.26.0, 1.27.2, and
+1.28.3 (CE and EE).
 This replaces PR #141's external-instance probe. No production endpoints,
 credentials, CrowdSec, or deployment files are used.
 
@@ -85,7 +86,7 @@ Python 3.12 or newer:
 ```sh
 python3 scripts/pangolin_compatibility.py --version 1.24.0
 python3 scripts/pangolin_compatibility.py --version 1.25.0-rc.0
-python3 scripts/pangolin_compatibility.py --version 1.27.2 --edition ee
+python3 scripts/pangolin_compatibility.py --version 1.28.3 --edition ee
 ```
 
 The script uses the local default Docker context, rejects a remote TCP endpoint,
@@ -94,7 +95,7 @@ project. Never run the inner probe directly against another deployment.
 
 Use Actions → Pangolin compatibility → Run workflow. Paste the tag from the
 [official release page](https://github.com/fosrl/pangolin/releases) into
-`pangolin_version` (default `1.27.2`). Choose `both` (the default), `ce` or `ee`
+`pangolin_version` (default `1.28.3`). Choose `both` (the default), `ce` or `ee`
 under `edition`; each edition runs in its own job. Keep `compare_baseline` checked to also
 run 1.24.0 in each selected edition; its CE image is digest-pinned. Uncheck it to
 test only the entered version. Selecting 1.24.0 runs each edition once. The local
@@ -108,7 +109,7 @@ investigated rather than treated automatically as an application regression.
 To validate a workflow change before merge, select its branch when dispatching.
 Alternatively, the repository owner can manually apply the
 `pangolin-compatibility` label to a same-repository PR. This **label event only**
-uses both editions of the default candidate (1.27.2) and baseline; commits and ordinary PR
+uses both editions of the default candidate (1.28.3) and baseline; commits and ordinary PR
 events do not launch it.
 Remove and reapply the label to run again. The workflow has read-only repository
 permissions, does not receive repository secrets, and does not persist checkout
@@ -191,24 +192,30 @@ cleanup failure is not itself evidence of an upstream API regression.
 
 ## Validation evidence
 
-The [1.27.2 CE and EE live compatibility run (#56)](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760)
-passed both independent runner jobs (`1.27.2` CE and `1.27.2` EE, run independently
-without re-running the `1.24.0` baseline) on 2026-11-30 (UTC), building on the
-[2026-11-22 (UTC) CE and EE live matrix](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166)
-(`1.24.0` CE, `1.24.0` EE, `1.26.0` CE, and `1.26.0` EE) across every test category:
+These hosted runs passed every test category. Runs #56 and #77 did not re-run the
+`1.24.0` baseline:
 
-| Test category | 1.24.0 CE | 1.24.0 EE | 1.26.0 CE | 1.26.0 EE | 1.27.2 CE | 1.27.2 EE |
-|---|---|---|---|---|---|---|
-| Bootstrap | Pass | Pass | Pass | Pass | Pass | Pass |
-| API authentication | Pass | Pass | Pass | Pass | Pass | Pass |
-| Resource discovery | Pass | Pass | Pass | Pass | Pass | Pass |
-| User and role lookup | Pass | Pass | Pass | Pass | Pass | Pass |
-| IP rule creation | Pass | Pass | Pass | Pass | Pass | Pass |
-| Duplicate prevention | Pass | Pass | Pass | Pass | Pass | Pass |
-| Rule ownership | Pass | Pass | Pass | Pass | Pass | Pass |
-| Rule deletion | Pass | Pass | Pass | Pass | Pass | Pass |
-| Authorization (API and synthetic HTTP boundary) | Pass | Pass | Pass | Pass | Pass | Pass |
-| Cleanup (application state and Docker resources) | Pass | Pass | Pass | Pass | Pass | Pass |
+- 2026-12-26 (UTC): [`1.28.3` CE and EE (#77)](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/51979452707)
+- 2026-11-30 (UTC): [`1.27.2` CE and EE (#56)](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/46532963760)
+- 2026-11-22 (UTC): [`1.24.0` and `1.26.0`, CE and EE](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/45075014166)
+
+| Test category | 1.24.0 CE | 1.24.0 EE | 1.26.0 CE | 1.26.0 EE | 1.27.2 CE | 1.27.2 EE | 1.28.3 CE | 1.28.3 EE |
+|---|---|---|---|---|---|---|---|---|
+| Bootstrap | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| API authentication | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Resource discovery | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| User and role lookup | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| IP rule creation | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Duplicate prevention | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Rule ownership | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Rule deletion | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Authorization (API and synthetic HTTP boundary) | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Cleanup (application state and Docker resources) | Pass | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+
+Run #77 tested commit `79bf4a9`, before the v3.3.0 fixes in #202 and #204 were merged.
+The v3.3.0 release commit (`3ae636d`) passed the full suite in a local Docker run on
+2026-12-26 (UTC), on `1.24.0` and `1.28.3`, CE and EE. That run included the check for
+recovery from a lost creation reply, which the hosted runs above predate.
 
 Earlier baseline evidence on 2026-10-20:
 - [Initial live matrix](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/runs/39375565861)
