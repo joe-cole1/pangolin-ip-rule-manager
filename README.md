@@ -653,9 +653,14 @@ On startup the service:
 
 ### Cleanup
 
-The background cleanup thread runs every `CLEANUP_INTERVAL_MINUTES`. For each IP in state whose `last_seen` is older than `RETENTION_MINUTES`:
+The background cleanup thread runs every `CLEANUP_INTERVAL_MINUTES`. Each resource has its own expiry timer. A check-in restarts it only for the resources that user can currently access, so a resource they lose access to still expires, even if they keep checking in for others.
+
+When a resource's timer is older than `RETENTION_MINUTES`:
 
 - The service deletes any Pangolin rules **it created** (tracked by a `created_by_us` flag). Rules that existed before the service touched them are left alone
+
+When the IP's last successful check-in is older than `RETENTION_MINUTES`:
+
 - If CrowdSec is enabled, the IP is removed from the allowlist
 - The IP is removed from state once both are done. If CrowdSec cannot confirm the removal, the record is kept and retried on the next cycle. This does not delay the Pangolin rule's removal. If you delete the allowlist yourself, restart the app so it can create it again
 

@@ -169,6 +169,9 @@ def test_retry_propagates_last_exception():
         pangolin_connector.time.sleep = original
 
 
+CTX_NOW = "2025-01-01T00:00:00+00:00"
+
+
 def _make_pg_ctx(
     http_json=None,
     token="test-token",
@@ -191,7 +194,7 @@ def _make_pg_ctx(
         state=_state,
         state_lock=threading.Lock(),
         save_state=lambda: _saves.append(1),
-        now_utc_iso=lambda: "2025-01-01T00:00:00+00:00",
+        now_utc_iso=lambda: CTX_NOW,
         http_json=http_json or (lambda m, u, b=None: {}),
     )
 
@@ -657,7 +660,11 @@ def test_get_ip_set_ignores_non_accept_and_disabled_rules():
     pangolin_connector.ensure_ip_rule(ctx, "1.2.3.6")
     assert len(put_bodies) == 1
     assert put_bodies[0]["value"] == "1.2.3.6"
-    assert state["1.2.3.6"]["resources"]["5"] == {"created_by_us": True, "rule_id": 55}
+    assert state["1.2.3.6"]["resources"]["5"] == {
+        "created_by_us": True,
+        "rule_id": 55,
+        "last_seen": CTX_NOW,
+    }
 
 
 @pytest.mark.parametrize(
@@ -686,7 +693,10 @@ def test_ensure_ip_rule_persists_rule_id_shapes(put_resp, expected_entry):
     state = {}
     ctx = _make_pg_ctx(http_json=fake_http, state=state)
     pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
-    assert state["1.2.3.4"]["resources"]["5"] == expected_entry
+    assert state["1.2.3.4"]["resources"]["5"] == {
+        **expected_entry,
+        "last_seen": CTX_NOW,
+    }
 
 
 def test_delete_targets_stored_rule_id_preserving_sibling_rules():
@@ -1271,7 +1281,10 @@ def test_lost_create_reply_does_not_create_a_duplicate(monkeypatch, error):
     assert pangolin.puts == 1
     assert len(pangolin.rules) == 1
     # No rule_id: cleanup must match by IP to also catch a late duplicate.
-    assert ctx.state["1.2.3.4"]["resources"]["5"] == {"created_by_us": True}
+    assert ctx.state["1.2.3.4"]["resources"]["5"] == {
+        "created_by_us": True,
+        "last_seen": CTX_NOW,
+    }
     pangolin.add_rule("1.2.3.4")
     _expire(ctx)
     assert pangolin.rules == []
@@ -1301,7 +1314,10 @@ def test_rule_appearing_after_failed_checkin_stays_owned(monkeypatch, error):
 
     with pytest.raises(RuntimeError, match="1/1"):
         pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
-    assert ctx.state["1.2.3.4"]["resources"]["5"] == {"created_by_us": True}
+    assert ctx.state["1.2.3.4"]["resources"]["5"] == {
+        "created_by_us": True,
+        "last_seen": CTX_NOW,
+    }
     assert 5 not in ctx.rules_cache, "The next check-in must fetch the live rules"
 
     pangolin.add_rule("1.2.3.4")
@@ -1347,14 +1363,12 @@ def test_ownership_is_saved_before_the_rule_is_created():
 
     pangolin_connector.ensure_ip_rule(ctx, "1.2.3.4")
 
-    # The claim itself must not renew the expiry timer.
+    # The claim starts this resource's timer, but must not renew the IP's.
+    claim = {"created_by_us": True, "last_seen": CTX_NOW}
     assert on_disk_at_put == [
-        {"1.2.3.4": {"last_seen": old, "resources": {"5": {"created_by_us": True}}}}
+        {"1.2.3.4": {"last_seen": old, "resources": {"5": claim}}}
     ]
-    assert state["1.2.3.4"]["resources"]["5"] == {
-        "created_by_us": True,
-        "rule_id": 100,
-    }
+    assert state["1.2.3.4"]["resources"]["5"] == {**claim, "rule_id": 100}
 
 
 def test_rejected_creation_restores_the_previous_record(monkeypatch):

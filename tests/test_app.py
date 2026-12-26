@@ -10,6 +10,7 @@ import time as _time_mod
 import pytest
 from helpers import (
     TEST_PROXY_SECRET,
+    backdate,
     make_fake_http_json,
     org_user,
     org_users_response,
@@ -1004,7 +1005,13 @@ def test_pangolin_124_checkin_expiry_and_recheckin_preserve_other_rules(
             "ssl": True,
         }
     ], "Display metadata must exclude the request/response headers"
-    assert app.state[ip]["resources"] == {"5": {"created_by_us": True, "rule_id": 100}}
+    assert app.state[ip]["resources"] == {
+        "5": {
+            "created_by_us": True,
+            "rule_id": 100,
+            "last_seen": app.state[ip]["last_seen"],
+        }
+    }
     assert app.rules_cache[5]["ip_set"] == {ip, "9.9.9.9"}
     assert api["rules"][5][:-1] == api["original_rules"][5]
     assert api["rules"][5][-1] == {
@@ -1019,7 +1026,7 @@ def test_pangolin_124_checkin_expiry_and_recheckin_preserve_other_rules(
     with open(app.STATE_FILE) as state_file:
         assert json.load(state_file)[ip]["resources"] == app.state[ip]["resources"]
 
-    app.state[ip]["last_seen"] = "2000-01-01T00:00:00+00:00"
+    backdate(app.state[ip])
     app.cleanup_old_ips()
     assert ip not in app.state
     assert app.rules_cache[5]["ip_set"] == {"9.9.9.9"}
@@ -1050,9 +1057,11 @@ def test_pangolin_124_existing_ip_rule_is_not_claimed_or_deleted(
         ip, remote_user_id="user-abc", remote_user="joe@example.com"
     )
     assert results["pangolin"]["ok"] is True
-    assert app.state[ip]["resources"] == {"5": {"created_by_us": False}}
+    assert app.state[ip]["resources"] == {
+        "5": {"created_by_us": False, "last_seen": app.state[ip]["last_seen"]}
+    }
 
-    app.state[ip]["last_seen"] = "2000-01-01T00:00:00+00:00"
+    backdate(app.state[ip])
     app.cleanup_old_ips()
     assert ip not in app.state
     assert api["rules"] == api["original_rules"]
@@ -2612,7 +2621,7 @@ def test_cleanup_evicts_rate_limit_cache_so_recheckin_recreates_rule(
 
     # Back-date state so IP expires cleanly
     with app.state_lock:
-        app.state[ip]["last_seen"] = "2000-01-01T00:00:00Z"
+        backdate(app.state[ip])
 
     app.cleanup_old_ips()
     with app.state_lock:
@@ -2950,3 +2959,76 @@ def test_cleanup_retries_failed_crowdsec_removal_after_restart(
     assert allowlist == set()
     assert app.state == {}
     assert deleted == [5]
+
+
+@pytest.mark.parametrize("saved_by_old_version", [False, True])
+@pytest.mark.parametrize("rate_limited", [False, True])
+def test_checkin_does_not_renew_a_resource_the_user_lost(
+    monkeypatch, app_module, rate_limited, saved_by_old_version
+):
+    """Losing one resource must let it expire, even while another one is renewed."""
+    app = app_module
+    monkeypatch.setattr(app, "RATE_LIMIT_SECONDS", 300 if rate_limited else 0)
+    monkeypatch.setattr(app, "PANGOLIN_TOKEN", "fake-token")
+    monkeypatch.setattr(app, "http_json", standard_fake_http_json)
+    authorized = [5, 6]
+    monkeypatch.setattr(
+        app,
+        "pg_filter_resources_for_user",
+        lambda *_args: [{"resourceId": rid} for rid in authorized],
+    )
+    deleted, expired = [], []
+    monkeypatch.setattr(
+        app,
+        "delete_ip_rule_if_created_by_us",
+        lambda _ip, rid: deleted.append(rid) or True,
+    )
+    monkeypatch.setattr(app, "expire_ip_from_targets", expired.append)
+    ip = "1.2.3.4"
+
+    def checkin(user):
+        result = app.add_ip_to_targets(ip, remote_user_id=user, remote_user=user)
+        assert result["pangolin"]["ok"] is True
+
+    checkin("before")
+    authorized.remove(6)
+    if rate_limited:
+        checkin("after")  # Caches a result for resource 5 only
+    backdate(app.state[ip])
+    if saved_by_old_version:
+        for entry in app.state[ip]["resources"].values():
+            del entry["last_seen"]
+    checkin("after")
+
+    app.cleanup_old_ips()
+
+    assert deleted == [6]
+    assert list(app.state[ip]["resources"]) == ["5"]
+    assert expired == [], "The IP is still active, so CrowdSec must keep it"
+
+    backdate(app.state[ip])
+    app.cleanup_old_ips()
+    assert deleted == [6, 5]
+    assert expired == [ip]
+    assert app.state == {}
+
+
+def test_cleanup_keeps_a_rule_claimed_after_the_ip_expired(monkeypatch, app_module):
+    """The app stopped right after claiming a new rule for an expired IP."""
+    app = app_module
+    deleted = []
+    monkeypatch.setattr(
+        app,
+        "delete_ip_rule_if_created_by_us",
+        lambda _ip, rid: deleted.append(rid) or True,
+    )
+    fresh = {"created_by_us": True, "last_seen": app.now_utc_iso()}
+    app.state["1.2.3.4"] = {
+        "last_seen": "2000-01-01T00:00:00+00:00",
+        "resources": {"5": {"created_by_us": True}, "6": dict(fresh)},
+    }
+
+    app.cleanup_old_ips()
+
+    assert deleted == [5]
+    assert app.state["1.2.3.4"]["resources"] == {"6": fresh}

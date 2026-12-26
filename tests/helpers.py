@@ -117,6 +117,12 @@ def reload_app(
     return reload_app_and_dependencies()
 
 
+def backdate(rec, last_seen="2000-01-01T00:00:00+00:00"):
+    """Expire an IP record and all of its resources."""
+    for entry in (rec, *rec["resources"].values()):
+        entry["last_seen"] = last_seen
+
+
 def make_fake_http_json(
     *,
     org_id="test-org",

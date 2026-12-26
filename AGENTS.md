@@ -325,6 +325,11 @@ OS-controlled, not caller-controlled).
 State persists to `STATE_FILE` as JSON. Each IP entry records `last_seen`
 (UTC ISO) and a `resources` dict tracking `created_by_us` (and optional
 `rule_id` when returned by Pangolin, backwards-compatibly) per resource.
+Each resource entry also has its own `last_seen`, which decides when its rule expires.
+A check-in renews the IP and only the resources the user is currently authorised for;
+renewing the others would keep access the user has lost. The IP's `last_seen` decides
+CrowdSec expiry, and is used for entries saved before resources had timers. Change
+timers only through `renew_timers`, which gives those entries the IP's old time first.
 The cleanup thread runs every `CLEANUP_INTERVAL_MINUTES`. Pangolin rules are
 only deleted if `created_by_us: true` — targeting the stored `rule_id` when
 present, or falling back to active `IP` / `ACCEPT` rules matching the canonical

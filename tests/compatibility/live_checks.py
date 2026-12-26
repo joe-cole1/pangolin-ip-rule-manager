@@ -210,7 +210,8 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
 
         def expire():
             for entry in app.state.values():
-                entry["last_seen"] = "2000-01-01T00:00:00+00:00"
+                for record in (entry, *entry["resources"].values()):
+                    record["last_seen"] = "2000-01-01T00:00:00+00:00"
             app.save_state()
             app.cleanup_old_ips()
 
