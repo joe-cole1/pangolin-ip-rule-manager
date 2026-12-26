@@ -138,7 +138,8 @@ def main():
             "    container_name: crowdsec\n"
             "    network_mode: none\n"
             "    init: true\n"
-            "    healthcheck: {disable: true}\n"
+            # Older Compose versions fail --wait if the health check is disabled.
+            "    healthcheck: {test: [CMD, 'true'], interval: 1s}\n"
             "    entrypoint: [sleep, '600']\n"
             f"    volumes: ['{stub}:/usr/local/bin/cscli:ro']\n"
         )
