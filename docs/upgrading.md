@@ -6,6 +6,7 @@ lists published versions and their release notes.
 
 | Upgrade path | Migration required |
 |---|---|
+| v3.2.2 → v3.3.0 | None for the app. If you use the CrowdSec socket proxy, [replace it](#replace-the-crowdsec-socket-proxy). Then [check for leftover access](#v330-upgrading-from-v322). |
 | v3.2.1 → v3.2.2 | None. This is a security fix, so upgrade as soon as you can. |
 | v3.2.0 → v3.2.1 | None. Before you recreate the container, [check that the app can save its state](#before-you-upgrade-to-v321). |
 | v3.1.x → v3.2.0 | None. No new environment variables, API permissions, Compose settings, or state-file changes. Review the behavior changes and verification steps below. |
@@ -132,6 +133,31 @@ them on the Docker host while the app is running.
    A device that still needs access can check in again, but this can take up to
    `RULES_CACHE_TTL_SECONDS` (one hour by default) to work, because the app
    caches the rule list.
+
+## v3.3.0: upgrading from v3.2.2
+
+This release fixes several ways that access could outlast its expiry, and stops
+check-ins from devices that Pangolin sees at a private address. See the
+[release notes](releases/v3.3.0.md) for the behavior changes. There are no new
+environment variables or Pangolin API permissions.
+
+1. If you use the CrowdSec socket proxy, [replace it](#replace-the-crowdsec-socket-proxy).
+   You can do this before or after upgrading the app.
+2. Follow the [Deploy](#deploy) steps in the v3.1.0 section, using the image
+   `ghcr.io/joe-cole1/pangolin-ip-rule-manager:3.3.0` once it is published. Keep
+   the `/data` volume. The state file gains a timer for each resource; existing
+   records keep their current expiry time.
+3. Check in as an authorized user, and confirm that **Your IP** under
+   **Technical details** is your real public IP. If you see *"Can't check in from
+   this connection"* on a normal Internet connection, Traefik is not receiving the
+   real client IP.
+4. [Check for leftover access](releases/v3.3.0.md#check-for-leftover-access) from
+   earlier versions. Upgrading does not remove it.
+
+To return to v3.2.2, follow the [Roll back](#roll-back) steps; no state-format
+conversion is needed. Rolling back brings the fixed problems back. v3.2.2 does not
+update the new timers, so if you upgrade again, some access may expire early.
+Checking in again restores it.
 
 ## v3.2.2: upgrading from v3.2.1
 
