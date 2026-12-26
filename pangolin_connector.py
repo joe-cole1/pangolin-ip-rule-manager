@@ -5,7 +5,7 @@ import ipaddress
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -122,6 +122,24 @@ def _require_token(ctx: PangolinContext, message: str) -> None:
         raise RuntimeError(message)
 
 
+def renew_timers(rec: dict[str, Any], rids: Iterable[int], now_iso: str) -> None:
+    """Restart the expiry timers of an IP record and of the given resources only.
+
+    Other resources keep their own time, so one the user can no longer access still
+    expires. Entries saved before resources had timers inherit the record's old time.
+    Caller holds state_lock.
+    """
+    renewed = {str(rid) for rid in rids}
+    for rid_str, entry in rec["resources"].items():
+        if not isinstance(entry, dict):
+            continue
+        if rid_str in renewed:
+            entry["last_seen"] = now_iso
+        elif not entry.get("last_seen"):
+            entry["last_seen"] = rec.get("last_seen")
+    rec["last_seen"] = now_iso
+
+
 def _record_resource_state(
     ctx: PangolinContext,
     ip: str,
@@ -134,11 +152,11 @@ def _record_resource_state(
     now_iso = ctx.now_utc_iso()
     with ctx.state_lock:
         rec = ctx.state.setdefault(ip, {"last_seen": now_iso, "resources": {}})
-        rec["last_seen"] = now_iso
         if overwrite:
             rec["resources"][str(rid)] = entry
         else:
             rec["resources"].setdefault(str(rid), entry)
+        renew_timers(rec, [rid], now_iso)
     ctx.save_state()
 
 
@@ -231,14 +249,13 @@ def get_ip_set_for_resource_cached(ctx: PangolinContext, rid: int) -> set[str]:
 
 def _claim_rule(ctx: PangolinContext, ip: str, rid: int) -> dict[str, Any] | None:
     """Persist ownership of a rule that is about to be created, so cleanup still
-    removes it if the app stops or Pangolin's reply is lost. Does not renew
-    last_seen. Returns a copy of the previous IP record (None if absent)."""
+    removes it if the app stops or Pangolin's reply is lost. Starts this resource's
+    timer only. Returns a copy of the previous IP record (None if absent)."""
+    now_iso = ctx.now_utc_iso()
     with ctx.state_lock:
         previous = copy.deepcopy(ctx.state.get(ip))
-        rec = ctx.state.setdefault(
-            ip, {"last_seen": ctx.now_utc_iso(), "resources": {}}
-        )
-        rec["resources"][str(rid)] = {"created_by_us": True}
+        rec = ctx.state.setdefault(ip, {"last_seen": now_iso, "resources": {}})
+        rec["resources"][str(rid)] = {"created_by_us": True, "last_seen": now_iso}
     ctx.save_state()
     return previous
 

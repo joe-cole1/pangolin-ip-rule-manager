@@ -44,6 +44,9 @@ from pangolin_connector import (
 from pangolin_connector import (
     list_org_resources as pg_list_org_resources,
 )
+from pangolin_connector import (
+    renew_timers as pg_renew_timers,
+)
 
 _CONFIG_ERRORS: list[str] = []
 
@@ -152,7 +155,7 @@ def _get_ip_lock(ip: str) -> threading.Lock:
 state = {
     # ip: {
     #   "last_seen": "2025-01-01T00:00:00Z",
-    #   "resources": {"2": {"created_by_us": true}, ...}
+    #   "resources": {"2": {"created_by_us": true, "last_seen": "..."}, ...}
     # }
 }
 
@@ -476,13 +479,16 @@ def _is_identity_denial_error(exc: Exception, org_id: str, user_id: str) -> bool
     return msg == f"User {user_id!r} not found in org {org_id!r}"
 
 
-def _renew_last_seen(ip: str) -> None:
-    """Renew an existing entry after an authorized check-in. Caller holds the IP lock."""
+def _renew_last_seen(ip: str, resource_ids: list[int]) -> None:
+    """Renew an existing entry and the given resources after an authorized check-in.
+    Caller holds the IP lock."""
     with state_lock:
         rec = state.get(ip)
         if not isinstance(rec, dict):
             return
-        rec["last_seen"] = now_utc_iso()
+        if not isinstance(rec.get("resources"), dict):
+            rec["resources"] = {}
+        pg_renew_timers(rec, resource_ids, now_utc_iso())
     save_state()
 
 
@@ -535,8 +541,11 @@ def add_ip_to_targets(ip: str, remote_user_id: str = "", remote_user: str = "") 
                     )
                     cached_result = copy.deepcopy(entry[1])
         if cached_result is not None:
-            # Renew under the IP lock so cleanup cannot expire the rule in between
-            _renew_last_seen(ip)
+            # Renew under the IP lock so cleanup cannot expire the rule in between,
+            # and only the resources that result authorized for this user.
+            _renew_last_seen(
+                ip, [r["resourceId"] for r in cached_result.get("resources", [])]
+            )
             return cached_result
 
         ctx = make_pangolin_context()
@@ -658,6 +667,11 @@ def _parse_last_seen(
     return dt
 
 
+def _resource_last_seen(rec: dict, meta: dict) -> object:
+    """Entries saved before resources had their own timers use the IP's time."""
+    return meta.get("last_seen") or rec.get("last_seen")
+
+
 def cleanup_old_ips():
     print("[cleanup] starting")
 
@@ -666,15 +680,28 @@ def cleanup_old_ips():
     with state_lock:
         ips = list(state.keys())
 
-    def _is_still_expired_locked(ip_key: str, snapshot_last_seen: object) -> bool:
+    def _is_expired(last_seen_str: object, ip_key: str, *, warn: bool = False) -> bool:
+        last_seen = _parse_last_seen(last_seen_str, ip_key, warn=warn)
+        return last_seen is not None and last_seen < cutoff
+
+    def _is_ip_still_expired_locked(ip_key: str, snapshot_last_seen: object) -> bool:
         cur = state.get(ip_key)
-        if not isinstance(cur, dict):
+        if not isinstance(cur, dict) or cur.get("last_seen") != snapshot_last_seen:
             return False
-        cur_last_seen_str = cur.get("last_seen")
-        if cur_last_seen_str != snapshot_last_seen:
+        return _is_expired(snapshot_last_seen, ip_key)
+
+    def _is_resource_still_expired_locked(
+        ip_key: str, rid_str: str, snapshot_last_seen: object
+    ) -> bool:
+        cur = state.get(ip_key)
+        cur_resources = cur.get("resources") if isinstance(cur, dict) else None
+        if not isinstance(cur_resources, dict):
             return False
-        cur_dt = _parse_last_seen(cur_last_seen_str, ip_key, warn=False)
-        return cur_dt is not None and cur_dt < cutoff
+        meta = cur_resources.get(rid_str)
+        return (
+            isinstance(meta, dict)
+            and _resource_last_seen(cur, meta) == snapshot_last_seen
+        )
 
     for ip in ips:
         with _get_ip_lock(ip):
@@ -698,17 +725,31 @@ def cleanup_old_ips():
                         f"{sanitize_for_log(ip)} — skipping"
                     )
                     continue
-                resources = dict(raw_resources)
+                # Each resource expires on its own, so that a check-in for one
+                # does not keep access to another.
+                resources = {
+                    rid_str: (
+                        meta,
+                        _resource_last_seen(rec, meta)
+                        if isinstance(meta, dict)
+                        else last_seen_str,
+                    )
+                    for rid_str, meta in raw_resources.items()
+                }
 
-            last_seen = _parse_last_seen(last_seen_str, ip, warn=True)
-            # Skip if record is missing timestamp, invalid, or not yet expired
-            if not last_seen or last_seen >= cutoff:
+            ip_expired = _is_expired(last_seen_str, ip, warn=True)
+            expired_resources = {
+                rid_str: (meta, seen)
+                for rid_str, (meta, seen) in resources.items()
+                if _is_expired(seen, ip, warn=seen != last_seen_str)
+            }
+            if not ip_expired and not expired_resources:
                 continue
 
             changed = False
             renewed = False
             deleted_any = False
-            for rid_str, meta in list(resources.items()):
+            for rid_str, (meta, seen) in expired_resources.items():
                 try:
                     rid = int(rid_str)
                 except (ValueError, TypeError):
@@ -720,96 +761,78 @@ def cleanup_old_ips():
                 if not isinstance(meta, dict) or not meta.get("created_by_us"):
                     continue
                 with state_lock:
-                    if not _is_still_expired_locked(ip, last_seen_str):
+                    if not _is_resource_still_expired_locked(ip, rid_str, seen):
                         renewed = True
-                        break
+                        continue
                 if delete_ip_rule_if_created_by_us(ip, rid):
                     deleted_any = True
                     with state_lock:
-                        if not _is_still_expired_locked(ip, last_seen_str):
+                        if not _is_resource_still_expired_locked(ip, rid_str, seen):
                             renewed = True
-                            break
-                        rec2 = state.get(ip)
-                        if isinstance(rec2, dict):
-                            rec2_resources = rec2.get("resources")
-                            if (
-                                isinstance(rec2_resources, dict)
-                                and rid_str in rec2_resources
-                            ):
-                                rec2_resources.pop(rid_str, None)
-                                changed = True
+                            continue
+                        state[ip]["resources"].pop(rid_str)
+                        changed = True
                     print(
                         f"[cleanup] deleted rule for {sanitize_for_log(ip)} on resource {rid} "
-                        f"(last_seen={sanitize_for_log(last_seen_str)})"
+                        f"(last_seen={sanitize_for_log(seen)})"
                     )
                 else:
                     print(
                         f"[cleanup] delete failed for {sanitize_for_log(ip)} on resource {rid} — will retry next cycle"
                     )
 
-            if not renewed:
+            if ip_expired:
                 with state_lock:
-                    if not _is_still_expired_locked(ip, last_seen_str):
+                    if not _is_ip_still_expired_locked(ip, last_seen_str):
                         renewed = True
-            if renewed:
-                if deleted_any:
-                    _evict_rate_limit_for_ip(ip)
-                if changed:
-                    save_state()
-                print(
-                    f"[cleanup] {sanitize_for_log(ip)} was renewed during cleanup — skipping remaining expiration"
-                )
-                continue
+                        ip_expired = False
 
             # Evict any rate-limit cache entries for this expired IP before target cleanup
-            _evict_rate_limit_for_ip(ip)
+            if deleted_any or ip_expired:
+                _evict_rate_limit_for_ip(ip)
 
             # Always attempt CrowdSec expiration for expired IPs (idempotent)
-            failed_targets = expire_ip_from_targets(ip)
+            failed_targets = expire_ip_from_targets(ip) if ip_expired else []
 
+            finished = False
             with state_lock:
-                if not _is_still_expired_locked(ip, last_seen_str):
-                    renewed = True
-                else:
-                    rec_cur = state.get(ip)
-                    if isinstance(rec_cur, dict):
-                        cur_resources = rec_cur.get("resources")
-                        if isinstance(cur_resources, dict):
-                            expired_unowned = [
-                                rid_str
-                                for rid_str, meta in cur_resources.items()
-                                if not (
-                                    isinstance(meta, dict) and meta.get("created_by_us")
-                                )
-                            ]
-                            for rid_str in expired_unowned:
-                                cur_resources.pop(rid_str, None)
-                                changed = True
-                                print(
-                                    "[cleanup] dropped unowned state entry for "
-                                    f"{sanitize_for_log(ip)} on resource {sanitize_for_log(rid_str)} "
-                                    f"(last_seen={sanitize_for_log(last_seen_str)})"
-                                )
-                        # The record is what makes the next cycle retry
-                        if not rec_cur.get("resources") and not failed_targets:
-                            state.pop(ip, None)
-                            changed = True
+                for rid_str, (meta, seen) in expired_resources.items():
+                    if isinstance(meta, dict) and meta.get("created_by_us"):
+                        continue
+                    if isinstance(meta, dict):
+                        drop = _is_resource_still_expired_locked(ip, rid_str, seen)
+                    else:
+                        drop = _is_ip_still_expired_locked(ip, last_seen_str)
+                    if not drop:
+                        continue
+                    state[ip]["resources"].pop(rid_str, None)
+                    changed = True
+                    print(
+                        "[cleanup] dropped unowned state entry for "
+                        f"{sanitize_for_log(ip)} on resource {sanitize_for_log(rid_str)} "
+                        f"(last_seen={sanitize_for_log(seen)})"
+                    )
+                if ip_expired:
+                    if not _is_ip_still_expired_locked(ip, last_seen_str):
+                        renewed = True
+                    # The record is what makes the next cycle retry
+                    elif not state[ip].get("resources") and not failed_targets:
+                        state.pop(ip)
+                        changed = True
+                        finished = True
 
+            if changed:
+                save_state()
             if renewed:
-                if changed:
-                    save_state()
                 print(
                     f"[cleanup] {sanitize_for_log(ip)} was renewed during cleanup — skipping remaining expiration"
                 )
             elif failed_targets:
-                if changed:
-                    save_state()
                 print(
                     f"[cleanup] could not remove {sanitize_for_log(ip)} from "
                     f"{', '.join(failed_targets)} — will retry next cycle"
                 )
-            elif changed:
-                save_state()
+            elif finished:
                 print(
                     f"[cleanup] finished expiring {sanitize_for_log(ip)} "
                     f"(last_seen={sanitize_for_log(last_seen_str)})"
