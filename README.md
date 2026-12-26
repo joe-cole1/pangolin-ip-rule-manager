@@ -1,7 +1,7 @@
 ![GitHub release](https://img.shields.io/github/v/release/joe-cole1/pangolin-ip-rule-manager)
 ![Python](https://img.shields.io/badge/python-3.14-blue)
 [![Build and Publish Docker Image](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/joe-cole1/pangolin-ip-rule-manager/actions/workflows/docker-publish.yml)
-[![Pangolin compatibility](https://img.shields.io/badge/Pangolin_tested-1.24_%E2%80%93_1.27.2_%28CE_%26_EE%29-brightgreen)](#pangolin-compatibility)
+[![Pangolin compatibility](https://img.shields.io/badge/Pangolin_tested-1.24_%E2%80%93_1.28.3_%28CE_%26_EE%29-brightgreen)](#pangolin-compatibility)
 
 # Pangolin IP Rule Manager
 
