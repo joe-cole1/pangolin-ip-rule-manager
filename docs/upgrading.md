@@ -19,6 +19,57 @@ If your `/data` volume was first used by v2.4.0 or earlier, also check its
 ownership, even if you have upgraded since. See
 [Fix `/data` volume ownership](#fix-data-volume-ownership).
 
+If you use the CrowdSec socket proxy from v3.2.2 or earlier, replace it. See
+[Replace the CrowdSec socket proxy](#replace-the-crowdsec-socket-proxy).
+
+## Replace the CrowdSec socket proxy
+
+Skip this section if `CROWDSEC_ENABLED` is `false` and you do not run a socket proxy.
+
+Up to v3.2.2, the `socket-proxy` example in `docker-compose.yml` set `CONTAINERS`,
+`EXEC`, and `POST` to `1`. `docker exec` needs parts of those API sections, but
+the settings allow the whole sections. Anything that can reach the proxy can
+create privileged containers and run commands in any container, which amounts to
+root on the Docker host. To use this, an attacker must first control the app
+container or another container on the proxy's network.
+
+The new example accepts only the `cscli` commands this app runs in the CrowdSec
+container. This is a Compose change, so it works with your current app version.
+
+1. In your Compose configuration, replace the whole `socket-proxy` service with the
+   one from [`docker-compose.yml`](../docker-compose.yml), uncommented. Keep your
+   own service, container, and network names if they differ. Remove the old
+   `CONTAINERS`, `EXEC`, `PING`, and `POST` variables; they no longer do anything.
+2. If your CrowdSec container is not named `crowdsec`, change the name in both
+   `/containers/crowdsec/` rules. `CROWDSEC_CMD_PREFIX` must be
+   `docker exec <name>` without extra options.
+3. Check that only this app and the proxy use the proxy's network, and that the
+   proxy publishes no ports. If another service uses the proxy, give that service
+   its own; this one refuses its requests.
+4. Redeploy the proxy, then restart the app and check its log:
+
+   ```sh
+   docker logs pangolin-ip-rule-manager 2>&1 | grep crowdsec
+   ```
+
+   Expect `container 'crowdsec' is running` and `cscli OK`. The message
+   `Docker /version returned 403 Forbidden` is expected.
+5. Confirm that other requests are refused. This must print `403 Forbidden`:
+
+   ```sh
+   docker exec pangolin-ip-rule-manager docker exec crowdsec id
+   ```
+
+6. Check in and confirm that CrowdSec shows as added.
+
+If `cscli` calls fail with `403 Forbidden` after an app upgrade, its Docker CLI may
+send a different request than the rules expect. Update the `socket-proxy` service
+from the `docker-compose.yml` of the version you run. Pangolin check-ins keep
+working in the meantime.
+
+To roll back, restore the previous `socket-proxy` service. This restores the broad
+access too.
+
 ## Fix `/data` volume ownership
 
 Images up to v2.4.0 ran as root. Since v2.4.1 the app runs as the non-root user

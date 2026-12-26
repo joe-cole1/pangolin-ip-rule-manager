@@ -43,6 +43,7 @@ pangolin-ip-rule-manager/
     ├── test_request_handler.py     # HTTP handler, IP extraction, /update, HTML, and log sanitization tests
     ├── test_pangolin_connector.py  # Pangolin connector unit tests
     ├── test_crowdsec.py            # CrowdSec connector unit tests
+    ├── test_socket_proxy.py        # Static checks of the socket proxy rules in docker-compose.yml
     ├── test_compatibility_harness.py # Tests for the Pangolin compatibility and image smoke scripts
     └── compatibility/              # Disposable Docker Compose Pangolin compatibility harness
 ```
@@ -111,7 +112,8 @@ pytest
 Tests live in `tests/test_app.py` (app-level), `tests/test_request_handler.py`
 (HTTP handler, IP extraction, `/update`, templates, and sanitization),
 `tests/test_pangolin_connector.py` (Pangolin connector),
-`tests/test_crowdsec.py` (CrowdSec connector), and
+`tests/test_crowdsec.py` (CrowdSec connector),
+`tests/test_socket_proxy.py` (socket proxy rules), and
 `tests/test_compatibility_harness.py` (harness scripts). Shared fixtures live in
 `tests/conftest.py` (which also sets up `sys.path`) and shared helpers live in
 `tests/helpers.py`. All unit tests use `monkeypatch` to avoid real subprocess or

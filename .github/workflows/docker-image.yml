@@ -30,3 +30,5 @@ jobs:
       run: docker buildx build --load --platform linux/${{ matrix.arch }} . --file Dockerfile --tag pangolin-smoke:${{ matrix.arch }}
     - name: Smoke test isolated image (native ${{ matrix.arch }})
       run: python3 scripts/image_smoke.py --image pangolin-smoke:${{ matrix.arch }} --platform linux/${{ matrix.arch }}
+    - name: Test the reference CrowdSec socket proxy
+      run: python3 scripts/socket_proxy_smoke.py --image pangolin-smoke:${{ matrix.arch }}

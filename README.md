@@ -437,6 +437,10 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 If your `/data` volume was first used by v2.4.0 or earlier, also check its
 [ownership](docs/upgrading.md#fix-data-volume-ownership), whichever row applies.
 
+If you use the CrowdSec socket proxy from v3.2.2 or earlier,
+[replace it](docs/upgrading.md#replace-the-crowdsec-socket-proxy). You do not need
+a new app version to do this.
+
 See the [v3.2.0 release notes](docs/releases/v3.2.0.md) and
 [upgrade guide](docs/upgrading.md) for deployment, verification, and rollback.
 Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/pangolin-ip-rule-manager/releases).
@@ -509,8 +513,8 @@ Pangolin and CrowdSec are handled independently. If one succeeds and the other f
 
 Runs `cscli` inside the CrowdSec container via `docker exec`; `docker-cli` is
 always available in the image. Use the socket-proxy block in the checked-in
-`docker-compose.yml` so the application receives only the Docker API operations
-needed for `exec`.
+`docker-compose.yml`. It accepts only the `cscli` commands this app runs in the
+CrowdSec container and refuses every other Docker request.
 
 ```yaml
 CROWDSEC_ENABLED: "true"
@@ -521,7 +525,10 @@ CROWDSEC_CSCLI_BIN: cscli
 > **Security note:** A read-only bind mount does not make the Docker API
 > read-only. Direct access to `/var/run/docker.sock` is effectively host-root
 > access; the isolated socket proxy in `docker-compose.yml` is strongly
-> recommended.
+> recommended. A socket proxy that allows `CONTAINERS`, `EXEC`, and `POST`, as the
+> `docker-compose.yml` in v3.2.2 and earlier did, also gives host-root access to
+> anything that can reach it. If you use one,
+> [replace it](docs/upgrading.md#replace-the-crowdsec-socket-proxy).
 
 ---
 
@@ -739,7 +746,7 @@ Upstream changes: [request and response headers (#3172)](https://github.com/fosr
 - **Header redaction and log sanitization:** `Authorization`, `Proxy-Authorization`, `X-Proxy-Secret`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`, and any header name containing `cookie`, `secret`, `token`, `auth`, `api-key`, `apikey`, or `password` are redacted in debug log output, and control characters / Unicode line separators are sanitized before logging.
 - **Secrets:** All credentials should be stored in a secrets manager (e.g., Bitwarden) and injected at runtime. Never hardcode them in compose files or Dockerfiles.
 - **Scope of deletions:** The service only deletes Pangolin rules it created itself. It will never touch rules that existed before it ran.
-- **Docker socket:** Only required for CrowdSec integration (`docker exec crowdsec cscli ...`). Prefer the isolated socket proxy in `docker-compose.yml`; mounting the raw socket read-only does not restrict Docker API operations.
+- **Docker socket:** Only required for CrowdSec integration (`docker exec crowdsec cscli ...`). Use the isolated socket proxy in `docker-compose.yml`, which accepts only this app's `cscli` commands; mounting the raw socket read-only does not restrict Docker API operations.
 
 ---
 

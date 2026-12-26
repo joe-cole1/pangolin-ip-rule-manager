@@ -50,12 +50,13 @@ services:
       # ---------------------------------------------------------------------------
       # Socket proxy (STRONGLY RECOMMENDED when CrowdSec is enabled)
       # ---------------------------------------------------------------------------
-      # A socket proxy limits Docker API access to exec operations only, preventing
-      # this container from acting as a backdoor to the full Docker daemon.
+      # The socket-proxy service below accepts only the cscli commands this app
+      # runs in the CrowdSec container, preventing this container from acting as a
+      # backdoor to the full Docker daemon.
       #
-      # To use: uncomment DOCKER_HOST below, the socket-proxy service, and the
-      # networks section at the bottom of this file. No host permission changes
-      # or raw socket mount on this service are required.
+      # To use: uncomment DOCKER_HOST below, this service's networks, the
+      # socket-proxy service, and the networks section at the bottom of this file.
+      # No host permission changes or raw socket mount on this service are required.
       #
       # DOCKER_HOST: tcp://socket-proxy:2375
 
@@ -111,16 +112,24 @@ services:
   # ---------------------------------------------------------------------------
   # Docker socket proxy (STRONGLY RECOMMENDED for CrowdSec integration)
   # ---------------------------------------------------------------------------
-  # Restricts Docker API access to exec operations only. The pangolin-ip-rule-manager
-  # container runs 'docker exec crowdsec cscli ...' via subprocess; the docker CLI
-  # reads DOCKER_HOST and routes through the proxy instead of the raw socket.
+  # The app runs 'docker exec crowdsec cscli ...'; its docker CLI reads DOCKER_HOST
+  # and connects here instead of to the raw Docker socket.
   #
-  # Required permissions for 'docker exec':
-  #   CONTAINERS=1  — resolve container name to ID (GET /containers/{name}/json)
-  #   EXEC=1        — create and start exec instances (POST /containers/{id}/exec,
-  #                   POST /exec/{id}/start)
-  #   POST=1        — allow POST methods for the above
-  #   All other APIs remain disabled (default 0).
+  # PROXY_RULES replaces the image's own rules, so CONTAINERS, EXEC, and POST have
+  # no effect here. Do not go back to them: together they allow creating privileged
+  # containers and running commands in any container, which is root on the host.
+  #
+  # Allowed requests; everything else gets HTTP 403:
+  #   - /_ping
+  #   - look up the crowdsec container ('docker exec' needs this; the reply
+  #     includes that container's environment variables)
+  #   - run 'cscli version', or list, create, inspect, add to, or remove from an
+  #     allowlist, in the crowdsec container. Only single IPs, never ranges.
+  #   - start those commands and read their exit status
+  #
+  # If your CrowdSec container has another name, change 'crowdsec' in both
+  # /containers/crowdsec/ rules. CROWDSEC_CMD_PREFIX must stay
+  # 'docker exec <name>' without extra options. In this file '$$' means '$'.
   #
   # Uncomment this entire block and the networks section below to enable.
   #
@@ -128,22 +137,59 @@ services:
   #   image: tecnativa/docker-socket-proxy:3.4@sha256:027f9fa5ee70be5836eeaa10ce889d7a83f34a8db16a7f412818b92997e0beab
   #   container_name: socket-proxy
   #   environment:
-  #     CONTAINERS: 1
-  #     EXEC: 1
-  #     PING: 1
-  #     POST: 1
+  #     PROXY_RULES: |
+  #       global
+  #           log stdout format raw daemon info
+  #           maxconn 100
+  #
+  #       defaults
+  #           mode http
+  #           log global
+  #           option httplog
+  #           timeout http-request 5s
+  #           timeout connect 5s
+  #           timeout client 30s
+  #           timeout server 30s
+  #           timeout tunnel 60s
+  #
+  #       frontend docker_api
+  #           bind :2375
+  #           # Read the whole request body before deciding.
+  #           option http-buffer-request
+  #           acl ping path -m reg '^(/v[0-9.]+)?/_ping$$'
+  #           acl crowdsec_lookup path -m reg '^/v[0-9.]+/containers/crowdsec/json$$'
+  #           acl crowdsec_exec path -m reg '^/v[0-9.]+/containers/crowdsec/exec$$'
+  #           acl exec_start path -m reg '^/v[0-9.]+/exec/[0-9a-f]{64}/start$$'
+  #           acl exec_result path -m reg '^/v[0-9.]+/exec/[0-9a-f]{64}/json$$'
+  #           # Match the docker CLI's request exactly, so added, repeated, or
+  #           # reordered fields are refused.
+  #           acl cscli_command req.body -m reg '^\{"User":"","Privileged":false,"Tty":false,"AttachStdin":false,"AttachStderr":true,"AttachStdout":true,"DetachKeys":"","Env":null,"WorkingDir":"","Cmd":\["cscli",("version"|"allowlists?","list"(,"-o","json")?|"allowlist",("create","[A-Za-z0-9][A-Za-z0-9_-]*","-d","[A-Za-z0-9 -]+"|"inspect","[A-Za-z0-9][A-Za-z0-9_-]*","-o","json"|"add","[A-Za-z0-9][A-Za-z0-9_-]*","[0-9a-f:.]+","-d","[A-Za-z0-9 :+-]+"|"remove","[A-Za-z0-9][A-Za-z0-9_-]*","[0-9a-f:.]+"))\]\}$$'
+  #           http-request allow if METH_GET ping
+  #           http-request allow if METH_GET crowdsec_lookup
+  #           http-request allow if METH_POST crowdsec_exec cscli_command
+  #           http-request allow if METH_POST exec_start
+  #           http-request allow if METH_GET exec_result
+  #           http-request deny
+  #           default_backend docker_socket
+  #
+  #       backend docker_socket
+  #           server docker unix@/var/run/docker.sock
+  #   # Written to the in-memory /tmp because Compose cannot add an inline config to
+  #   # a read-only container.
+  #   entrypoint:
+  #     - /bin/sh
+  #     - -c
+  #     - printf '%s\n' "$$PROXY_RULES" > /tmp/rules.cfg && exec haproxy -W -db -f /tmp/rules.cfg
   #   volumes:
   #     - /var/run/docker.sock:/var/run/docker.sock:ro
   #   networks:
   #     - socket-proxy
-  #   # HAProxy needs writable /run (pidfile) and /tmp (rendered haproxy.cfg).
   #   security_opt:
   #     - no-new-privileges:true
   #   cap_drop:
   #     - ALL
   #   read_only: true
   #   tmpfs:
-  #     - /run:rw,noexec,nosuid,nodev,size=4m
   #     - /tmp:rw,noexec,nosuid,nodev,size=4m
   #   pids_limit: 64
   #   mem_limit: "64M"
