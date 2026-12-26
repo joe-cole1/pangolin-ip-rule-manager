@@ -657,7 +657,7 @@ The background cleanup thread runs every `CLEANUP_INTERVAL_MINUTES`. For each IP
 
 - The service deletes any Pangolin rules **it created** (tracked by a `created_by_us` flag). Rules that existed before the service touched them are left alone
 - If CrowdSec is enabled, the IP is removed from the allowlist
-- The IP is removed from state
+- The IP is removed from state once both are done. If CrowdSec cannot confirm the removal, the record is kept and retried on the next cycle. This does not delay the Pangolin rule's removal. If you delete the allowlist yourself, restart the app so it can create it again
 
 The delete logic distinguishes "rule already absent" (safe to clear from state) from "delete failed" (retained for retry on the next cycle), so a transient API failure never strands a permanent state entry.
 

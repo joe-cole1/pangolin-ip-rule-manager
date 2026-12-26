@@ -330,7 +330,9 @@ only deleted if `created_by_us: true` — targeting the stored `rule_id` when
 present, or falling back to active `IP` / `ACCEPT` rules matching the canonical
 IP for entries without `rule_id`. If deletion fails, the record is
 retained and retried next cycle. CrowdSec expiration is always attempted
-regardless of `created_by_us`.
+regardless of `created_by_us`. If it cannot be confirmed, the IP's record is kept so
+the next cycle retries it; this must not delay removal of the Pangolin rule. An
+unreadable allowlist is not proof that the IP is gone.
 
 `ensure_ip_rule` saves `created_by_us: true` before it creates a rule, so a crash or
 a lost reply cannot leave a rule that cleanup does not own. After a failed attempt it

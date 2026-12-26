@@ -5,6 +5,7 @@ All tests use monkeypatch to avoid real subprocess calls. No live CrowdSec
 instance or network access is required to run this suite.
 """
 
+import json
 import subprocess
 import time as _time
 
@@ -774,18 +775,60 @@ def test_remove_ip_found_only_in_refresh(monkeypatch):
     assert any("remove" in " ".join(c) for c in calls)
 
 
-def test_remove_ip_all_retries_fail_no_raise(monkeypatch):
-    """All removal retries fail — warning printed, no exception raised."""
+def _use_fake_allowlist(monkeypatch, entries, *, remove_rc=0, inspect=None):
+    """Use a fake cscli whose `remove` and `inspect` can fail. Returns its calls."""
     import crowdsec_connector
 
     monkeypatch.setattr(crowdsec_connector, "CROWDSEC_ENABLED", True)
     monkeypatch.setattr(crowdsec_connector, "CROWDSEC_ALLOWLIST_NAME", "test-list")
-    monkeypatch.setattr(
-        crowdsec_connector, "_get_crowdsec_ip_set_cached", lambda: {"1.2.3.4"}
-    )
     monkeypatch.setattr(_time, "sleep", lambda s: None)
-    monkeypatch.setattr(crowdsec_connector, "run_cscli", lambda args: (1, "", "error"))
-    crowdsec_connector.crowdsec_remove_ip("1.2.3.4")  # must not raise
+    calls = []
+
+    def fake_cscli(args):
+        calls.append(args[1])
+        if args[1] == "inspect":
+            if inspect is not None:
+                return inspect
+            return 0, json.dumps({"items": [{"value": e} for e in entries]}), ""
+        if remove_rc == 0:
+            entries.discard(args[3])
+        return remove_rc, "", "error" if remove_rc else ""
+
+    monkeypatch.setattr(crowdsec_connector, "run_cscli", fake_cscli)
+    return calls
+
+
+def test_remove_ip_all_retries_fail_raises(monkeypatch):
+    """The entry is still there after every attempt, so the caller must retry later."""
+    import crowdsec_connector
+
+    calls = _use_fake_allowlist(monkeypatch, {"1.2.3.4"}, remove_rc=1)
+    with pytest.raises(RuntimeError, match="could not confirm removal"):
+        crowdsec_connector.crowdsec_remove_ip("1.2.3.4")
+    assert calls.count("remove") == 3
+
+
+def test_remove_ip_failure_is_ignored_if_entry_is_already_gone(monkeypatch):
+    """The cache is stale: someone else already removed the entry."""
+    import crowdsec_connector
+
+    _use_fake_allowlist(monkeypatch, set(), remove_rc=1)
+    with crowdsec_connector._cache_lock:
+        crowdsec_connector._crowdsec_cache["ts"] = _time.monotonic()
+        crowdsec_connector._crowdsec_cache["ip_set"] = {"1.2.3.4"}
+    crowdsec_connector.crowdsec_remove_ip("1.2.3.4")
+
+
+@pytest.mark.parametrize("inspect", [(1, "", "error"), (0, "", ""), (0, "oops", "")])
+def test_remove_ip_raises_when_the_allowlist_cannot_be_read(monkeypatch, inspect):
+    """An unreadable allowlist does not prove that the IP is gone."""
+    import crowdsec_connector
+
+    calls = _use_fake_allowlist(monkeypatch, {"1.2.3.4"}, inspect=inspect)
+    for _ in range(2):  # The second call reuses the recent failed refresh.
+        with pytest.raises(RuntimeError, match="could not confirm removal"):
+            crowdsec_connector.crowdsec_remove_ip("1.2.3.4")
+    assert "remove" not in calls
 
 
 # ---------------------------------------------------------------------------

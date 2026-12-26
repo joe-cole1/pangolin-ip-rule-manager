@@ -613,8 +613,10 @@ def add_ip_to_targets(ip: str, remote_user_id: str = "", remote_user: str = "") 
         return results
 
 
-def expire_ip_from_targets(ip: str) -> None:
-    """Expire/remove this IP across optional targets when our retention hit."""
+def expire_ip_from_targets(ip: str) -> list[str]:
+    """Expire/remove this IP across optional targets when our retention hit.
+    Returns the names of the targets that must be retried."""
+    failed = []
     for t in TARGETS:
         try:
             t.expire_ip(ip)
@@ -623,6 +625,8 @@ def expire_ip_from_targets(ip: str) -> None:
                 f"[targets] expire failed for {sanitize_for_log(ip)} "
                 f"on {t.__class__.__name__}: {sanitize_for_log(e)}"
             )
+            failed.append(t.name)
+    return failed
 
 
 def delete_ip_rule_if_created_by_us(ip: str, rid: int) -> bool:
@@ -761,12 +765,7 @@ def cleanup_old_ips():
             _evict_rate_limit_for_ip(ip)
 
             # Always attempt CrowdSec expiration for expired IPs (idempotent)
-            try:
-                expire_ip_from_targets(ip)
-            except Exception as e:  # noqa: BLE001
-                print(
-                    f"[cleanup] crowdsec expire failed for {sanitize_for_log(ip)}: {sanitize_for_log(e)}"
-                )
+            failed_targets = expire_ip_from_targets(ip)
 
             with state_lock:
                 if not _is_still_expired_locked(ip, last_seen_str):
@@ -791,7 +790,8 @@ def cleanup_old_ips():
                                     f"{sanitize_for_log(ip)} on resource {sanitize_for_log(rid_str)} "
                                     f"(last_seen={sanitize_for_log(last_seen_str)})"
                                 )
-                        if not rec_cur.get("resources"):
+                        # The record is what makes the next cycle retry
+                        if not rec_cur.get("resources") and not failed_targets:
                             state.pop(ip, None)
                             changed = True
 
@@ -800,6 +800,13 @@ def cleanup_old_ips():
                     save_state()
                 print(
                     f"[cleanup] {sanitize_for_log(ip)} was renewed during cleanup — skipping remaining expiration"
+                )
+            elif failed_targets:
+                if changed:
+                    save_state()
+                print(
+                    f"[cleanup] could not remove {sanitize_for_log(ip)} from "
+                    f"{', '.join(failed_targets)} — will retry next cycle"
                 )
             elif changed:
                 save_state()

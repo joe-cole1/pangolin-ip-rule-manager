@@ -2896,3 +2896,57 @@ def test_dashboard_url_derivation_suffix_order_and_org_encoding(
     assert (
         reloaded.PANGOLIN_DASHBOARD_URL == "https://pangolin.example.com/my%20org%2F1"
     )
+
+
+def test_cleanup_retries_failed_crowdsec_removal_after_restart(
+    monkeypatch, temp_state_file
+):
+    """A CrowdSec outage keeps the record for a retry, but not the Pangolin rule."""
+    app = reload_app(monkeypatch, temp_state_file, crowdsec_enabled=True)
+    import crowdsec_connector
+
+    monkeypatch.setattr(crowdsec_connector.time, "sleep", lambda _: None)
+    ip = "1.2.3.4"
+    allowlist = {ip}
+    crowdsec_up = False
+
+    def fake_cscli(args):
+        if not crowdsec_up:
+            return 1, "", "container is not running"
+        if args[1] == "remove":
+            allowlist.discard(args[3])
+        return 0, json.dumps({"items": [{"value": entry} for entry in allowlist]}), ""
+
+    monkeypatch.setattr(crowdsec_connector, "run_cscli", fake_cscli)
+    deleted = []
+    monkeypatch.setattr(
+        app,
+        "delete_ip_rule_if_created_by_us",
+        lambda _ip, rid: deleted.append(rid) or True,
+    )
+    old = "2020-01-01T00:00:00+00:00"
+    with app.state_lock:
+        app.state[ip] = {
+            "last_seen": old,
+            "resources": {"5": {"created_by_us": True}, "6": {"created_by_us": False}},
+        }
+
+    app.cleanup_old_ips()
+
+    assert deleted == [5], "A CrowdSec outage must not extend the Pangolin rule"
+    with app.state_lock:
+        app.state.clear()
+    app.load_state()  # Simulated restart
+    assert app.state == {ip: {"last_seen": old, "resources": {}}}
+
+    app.cleanup_old_ips()
+    assert ip in app.state, "Still down: keep retrying"
+
+    crowdsec_up = True
+    with crowdsec_connector._cache_lock:
+        crowdsec_connector._crowdsec_cache["failed_ts"] -= 60  # Next cycle is later
+    app.cleanup_old_ips()
+
+    assert allowlist == set()
+    assert app.state == {}
+    assert deleted == [5]
