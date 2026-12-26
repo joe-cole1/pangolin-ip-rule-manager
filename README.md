@@ -429,6 +429,7 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 
 | Upgrade path | Required action |
 |---|---|
+| v3.2.2 → v3.3.0 | No new env vars, API permissions, or state-file migration. If you use the CrowdSec socket proxy, [replace it](docs/upgrading.md#replace-the-crowdsec-socket-proxy). Keep the persistent volume and replace the container with the new image once published. Then [check for leftover access](docs/releases/v3.3.0.md#check-for-leftover-access). See the [upgrade steps](docs/upgrading.md#v330-upgrading-from-v322). |
 | v3.2.1 → v3.2.2 | **Security fix.** No configuration changes. Keep the persistent volume and replace the container with the new image once published. See the [upgrade steps](docs/upgrading.md#v322-upgrading-from-v321). |
 | v3.2.0 → v3.2.1 | No configuration changes. Before you recreate the container, [check that the app can save its state](docs/upgrading.md#before-you-upgrade-to-v321). Then replace the container with the new image once published. |
 | v3.1.x → v3.2.0 | No new env vars, API permissions, Compose settings, or state-file migration. The bare domain now checks in, and existing `.png`/`.gif` links keep working. If you alert on log lines, see the [behavior changes](docs/upgrading.md#v320-upgrading-from-v31x). Keep the persistent volume and replace the container with the new image once published. Upgrading from v3.0.x? Also follow the next row. |
@@ -442,7 +443,7 @@ If you use the CrowdSec socket proxy from v3.2.2 or earlier,
 [replace it](docs/upgrading.md#replace-the-crowdsec-socket-proxy). You do not need
 a new app version to do this.
 
-See the [v3.2.0 release notes](docs/releases/v3.2.0.md) and
+See the [v3.3.0 release notes](docs/releases/v3.3.0.md) and
 [upgrade guide](docs/upgrading.md) for deployment, verification, and rollback.
 Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/pangolin-ip-rule-manager/releases).
 
