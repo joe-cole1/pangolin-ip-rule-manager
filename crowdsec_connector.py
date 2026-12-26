@@ -321,6 +321,14 @@ def crowdsec_ensure_allowlist() -> None:
             _crowdsec_allowlist_last_failed_ts = time.monotonic()
 
 
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_crowdsec_entries_from_json(text: str) -> set[str]:
     try:
         data = json.loads(text)
@@ -362,8 +370,8 @@ def _crowdsec_refresh_allowlist_ip_set() -> set[str]:
 
     rc, out, _err = run_cscli(args)
     now = time.monotonic()
-    if rc == 0:
-        ip_set = _parse_crowdsec_entries_from_json(out) if out else set()
+    if rc == 0 and _is_json(out):
+        ip_set = _parse_crowdsec_entries_from_json(out)
         with _cache_lock:
             _crowdsec_cache["ts"] = now
             _crowdsec_cache["failed_ts"] = 0.0
@@ -485,11 +493,24 @@ def crowdsec_add_ip(ip: str) -> None:
     )
 
 
+def _crowdsec_absence_confirmed() -> bool:
+    """Return True if the last allowlist refresh succeeded, so that an entry
+    missing from it is known to be absent rather than merely unknown."""
+    with _cache_lock:
+        return _crowdsec_cache.get("failed_ts", 0.0) == 0.0
+
+
 def crowdsec_remove_ip(ip: str) -> None:
+    """Remove the IP's host entry. Raises unless the entry is known to be gone,
+    so that the caller can keep its record and retry."""
     if not CROWDSEC_ENABLED:
         return
     canonical_ip = _validate_ip(ip)
     _validate_allowlist_name(CROWDSEC_ALLOWLIST_NAME)
+    failure = RuntimeError(
+        f"CrowdSec: could not confirm removal of {canonical_ip} "
+        f"from allowlist '{CROWDSEC_ALLOWLIST_NAME}'"
+    )
     # Only attempt removal if an exact host entry is present; otherwise refresh once and re-check
     present = _ip_matches_entries(
         canonical_ip,
@@ -512,6 +533,8 @@ def crowdsec_remove_ip(ip: str) -> None:
                 include_broader_cidrs=False,
             )
     if not present:
+        if not _crowdsec_absence_confirmed():
+            raise failure
         # nothing to do
         return
     args = ["allowlist", "remove", CROWDSEC_ALLOWLIST_NAME, canonical_ip]
@@ -530,6 +553,10 @@ def crowdsec_remove_ip(ip: str) -> None:
             }
             ip_set.difference_update(to_discard)
         return
-    print(
-        f"[crowdsec] WARNING: failed to remove {canonical_ip} from allowlist '{CROWDSEC_ALLOWLIST_NAME}'"
-    )
+    # All attempts failed: maybe it was already removed; re-list once to confirm
+    refreshed = _crowdsec_refresh_allowlist_ip_set()
+    if _crowdsec_absence_confirmed() and not _ip_matches_entries(
+        canonical_ip, refreshed, include_broader_cidrs=False
+    ):
+        return
+    raise failure

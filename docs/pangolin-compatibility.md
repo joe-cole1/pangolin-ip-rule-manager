@@ -119,8 +119,8 @@ credentials. No schedule is enabled.
 The suite verifies installation, unattended admin/resource/user provisioning,
 scoped-token authentication, all eight runtime API contracts, role and direct-user
 authorization, IP ACCEPT creation/priority/enabled state, repeated registration,
-owned-rule expiry, external IP/METHOD preservation, and state reload across a
-simulated restart. The real application functions and HTTP handler are used.
+owned-rule expiry, recovery from a lost creation reply, external IP/METHOD
+preservation, and state reload across a simulated restart. The real application functions and HTTP handler are used.
 Negative cases verify invalid keys (401), missing permissions (403), missing
 resources (404), repeated rejection, creation denial, and deletion retry state
 retained across restart. Invalid identity pairs and denied roles must create no
@@ -154,7 +154,8 @@ python3 scripts/pangolin_compatibility.py --version 1.24.0 --fail-after-bootstra
 
 API unavailability, malformed response injection, partial multi-resource failures,
 rate-limit internals, IP-header validation, and optional CrowdSec behavior remain
-in ordinary unit tests. Live checks use no mocked API responses. Test IPs at the
+in ordinary unit tests. Live checks use no mocked API responses; the lost-reply check
+discards one real response after Pangolin has created the rule. Test IPs at the
 connector boundary are documentation-reserved; HTTP rejection tests use their
 loopback socket address. The simulated restart reloads the real JSON state and
 clears caches; it does not restart a deployed application container. Production
