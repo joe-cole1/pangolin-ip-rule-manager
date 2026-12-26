@@ -718,28 +718,25 @@ def test_get_real_ip_xff_first_entry_used():
     assert h._get_real_ip() == "1.2.3.4"
 
 
-def test_get_real_ip_private_xff_falls_to_socket():
-    """Private X-Forwarded-For rejected; socket address returned."""
-    h = _make_handler_for_ip_test(
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-Real-IP": "192.168.0.1"},
         {"X-Forwarded-For": "10.0.0.1"},
-        socket_ip="9.9.9.9",
-    )
-    assert h._get_real_ip() == "9.9.9.9"
+        {"X-Real-IP": "100.64.0.5", "X-Forwarded-For": "172.16.0.1"},
+        {"X-Real-IP": "not-an-ip"},
+    ],
+)
+def test_get_real_ip_never_replaces_the_client_with_the_proxy(headers):
+    """The headers name an unusable client, so the socket address is the proxy's."""
+    h = _make_handler_for_ip_test(headers, socket_ip="9.9.9.9")
+    assert h._get_real_ip() is None
 
 
 def test_get_real_ip_no_headers_socket_fallback():
     """Both headers absent; socket address returned."""
     h = _make_handler_for_ip_test({}, socket_ip="8.8.8.8")
     assert h._get_real_ip() == "8.8.8.8"
-
-
-def test_get_real_ip_both_headers_non_global_socket_fallback():
-    """Both headers carry non-global IPs; socket address returned."""
-    h = _make_handler_for_ip_test(
-        {"X-Real-IP": "192.168.0.1", "X-Forwarded-For": "172.16.0.1"},
-        socket_ip="7.7.7.7",
-    )
-    assert h._get_real_ip() == "7.7.7.7"
 
 
 def test_get_real_ip_malformed_x_real_ip_skipped():
@@ -783,10 +780,15 @@ def test_get_real_ip_private_ipv4_mapped_ipv6_rejected(raw):
 
 @pytest.mark.parametrize(
     ("socket_ip", "expected"),
-    [("::ffff:1.1.1.1", "1.1.1.1"), ("::ffff:127.0.0.1", "127.0.0.1")],
+    [
+        ("::ffff:1.1.1.1", "1.1.1.1"),
+        ("::ffff:127.0.0.1", None),
+        ("172.18.0.5", None),
+        ("::1", None),
+    ],
 )
-def test_get_real_ip_socket_fallback_unwraps_ipv4_mapped_ipv6(socket_ip, expected):
-    """Socket address fallback unwraps IPv4-mapped IPv6 without .is_global filter."""
+def test_get_real_ip_socket_fallback_must_be_global(socket_ip, expected):
+    """Socket address fallback unwraps IPv4-mapped IPv6 and rejects private IPs."""
     h = _make_handler_for_ip_test({}, socket_ip=socket_ip)
     assert h._get_real_ip() == expected
 
@@ -2652,3 +2654,46 @@ def test_authorized_checkin_renews_existing_entry(monkeypatch, temp_state_file, 
         renewed = app.state[ip]["last_seen"]
     with open(temp_state_file, encoding="utf-8") as f:
         assert json.load(f)[ip]["last_seen"] == renewed
+
+
+@pytest.mark.parametrize("client_ip", ["192.168.1.20", "100.64.0.5", "fd00::5"])
+@pytest.mark.parametrize("delay", [0, 3])
+def test_private_client_is_told_that_nothing_changed(
+    monkeypatch, app_module, capsys, client_ip, delay
+):
+    """A private client must not get a success page or a rule for the proxy's IP."""
+    app = app_module
+    monkeypatch.setattr(app, "REDIRECT_TO_LAUNCHER", True)
+    monkeypatch.setattr(app, "REDIRECT_DELAY_SECONDS", delay)
+    monkeypatch.setattr(app, "PANGOLIN_DASHBOARD_URL", "https://pangolin.example.com")
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+    headers = {"X-Real-IP": client_ip, **_ALICE_HEADERS}
+
+    with start_server(handler_cls) as (_httpd, port):
+        page, html_body = _get(port, "/", {**headers, "Accept": "text/html"})
+        image, image_body = _get(port, "/checkin.png", headers)
+
+    assert page.status == 400
+    assert b"Nothing was changed" in html_body
+    assert (image.status, image_body) == (200, app.BANNER_PNG)
+    assert calls == []
+    assert app.state == {}
+    out = capsys.readouterr().out
+    assert out.count("[error] Check-in ignored") == 2
+
+
+def test_update_endpoint_works_for_a_private_caller(monkeypatch, app_module):
+    """/update names the IP itself, so the caller's own address does not matter."""
+    app = app_module
+    monkeypatch.setattr(app, "UPDATE_ENDPOINT_ENABLED", True)
+    handler_cls, calls = _recording_handler(monkeypatch, app)
+
+    with start_server(handler_cls) as (_httpd, port):
+        resp, _body = _get(
+            port,
+            "/update?ip=1.2.3.4",
+            {"X-Real-IP": "192.168.1.20", **_ALICE_HEADERS},
+        )
+
+    assert resp.status == 200
+    assert len(calls) == 1

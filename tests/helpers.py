@@ -6,6 +6,7 @@ from http.server import HTTPServer
 from urllib.parse import quote
 
 TEST_PROXY_SECRET = "test-proxy-secret"
+TEST_CLIENT_IP = "8.8.4.4"
 
 
 def org_users_response(*users, total=None, page=1, page_size=100, success=True):
@@ -34,8 +35,11 @@ def org_user(user_id, username, role_ids):
 
 def proxy_request(conn, method, path, *, headers=None):
     """Send a request through the test proxy boundary."""
-    request_headers = {"X-Proxy-Secret": TEST_PROXY_SECRET}
-    request_headers.update(headers or {})
+    headers = headers or {}
+    request_headers = {"X-Proxy-Secret": TEST_PROXY_SECRET, **headers}
+    if not headers.keys() & {"X-Real-IP", "X-Forwarded-For"}:
+        # Without a public client IP, the app stops before authorization.
+        request_headers["X-Real-IP"] = TEST_CLIENT_IP
     conn.request(method, path, headers=request_headers)
 
 

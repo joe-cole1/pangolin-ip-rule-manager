@@ -365,6 +365,9 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
         )
         thread.start()
         uid, username = users["role"]
+        # A public client IP is a label only: requests go exclusively to loopback.
+        # Without one, the application would stop before checking authorization.
+        client_ip = "1.1.1.1"
         cases = [
             ([], 403),
             (
@@ -403,6 +406,7 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
                 )
                 try:
                     connection.putrequest("GET", "/checkin.png")
+                    connection.putheader("X-Real-IP", client_ip)
                     for name, value in headers:
                         connection.putheader(name, value)
                     connection.endheaders()
@@ -416,9 +420,14 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
                     connection.close()
                 require(
                     snapshot() == original
-                    and not app.state.get("127.0.0.1", {}).get("resources"),
+                    and not app.state.get(client_ip, {}).get("resources"),
                     "HTTP authorization failure created a rule",
                 )
+                require(
+                    (client_ip in app.state) == (status == 200),
+                    "HTTP request did not reach the expected gate",
+                )
+                app.state.pop(client_ip, None)
         finally:
             server.shutdown()
             server.server_close()

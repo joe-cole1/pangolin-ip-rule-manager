@@ -298,8 +298,11 @@ discussion.
 Header precedence: `X-Real-IP` → `X-Forwarded-For` (first value only) →
 socket address. Each header value is validated with `ipaddress.ip_address()`
 and rejected if not globally routable. Non-global or unparseable header values
-are logged and skipped. The socket address fallback is not validated (it is
-OS-controlled, not caller-controlled).
+are logged and skipped. The socket address is used only if neither header was sent,
+and only if it is globally routable: every request arrives through the proxy, so the
+socket address is normally the proxy's and a rule for it would not help the client.
+If no public client IP is found, a check-in changes nothing (no state entry or API
+call): browsers get an HTTP 400 page, other clients still get the image.
 
 ### Authorization chain (`app.py` → `add_ip_to_targets`)
 

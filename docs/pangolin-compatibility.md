@@ -156,8 +156,8 @@ API unavailability, malformed response injection, partial multi-resource failure
 rate-limit internals, IP-header validation, and optional CrowdSec behavior remain
 in ordinary unit tests. Live checks use no mocked API responses; the lost-reply check
 discards one real response after Pangolin has created the rule. Test IPs at the
-connector boundary are documentation-reserved; HTTP rejection tests use their
-loopback socket address. The simulated restart reloads the real JSON state and
+connector boundary are documentation-reserved; HTTP rejection tests send a
+public address as a label in `X-Real-IP` and connect only to loopback. The simulated restart reloads the real JSON state and
 clears caches; it does not restart a deployed application container. Production
 HTTPS startup is not run or relaxed. See [API inventory](pangolin-api-contracts.md)
 for consumed fields, existing unit coverage, and pre-existing limitations.

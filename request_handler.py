@@ -557,12 +557,14 @@ def create_image_request_handler(ctx: RequestHandlerContext):
                 sanitize_for_log(message),
             )
 
-        def _get_real_ip(self) -> str:
+        def _get_real_ip(self) -> str | None:
             # precedence: X-Real-IP, X-Forwarded-For (first), fallback to client addr
             # Each candidate is validated: must be a parseable, globally-routable IP.
             # Non-global addresses (loopback, private, link-local, multicast) are
-            # rejected and the next candidate is tried. Falls back to socket address
-            # (not validated, as it is controlled by the OS/kernel, not the caller).
+            # rejected and the next candidate is tried. The socket address is only
+            # used if neither header was sent: otherwise it belongs to the proxy, and
+            # a rule for it would not give the client access. None means that the
+            # client's public IP is unknown and nothing may be allowed.
             def _parse_global_ip(raw: str) -> str | None:
                 try:
                     ip_obj = _unwrap_ipv4_mapped(ipaddress.ip_address(raw.strip()))
@@ -592,11 +594,10 @@ def create_image_request_handler(ctx: RequestHandlerContext):
                 if parsed:
                     return parsed
 
-            sock_ip = self.client_address[0]
-            try:
-                return str(_unwrap_ipv4_mapped(ipaddress.ip_address(sock_ip)))
-            except ValueError:
-                return sock_ip
+            if xr or xff:
+                return None
+            sock_ip = _unwrap_ipv4_mapped(ipaddress.ip_address(self.client_address[0]))
+            return str(sock_ip) if sock_ip.is_global else None
 
         def _wants_html(self) -> bool:
             accept = self.headers.get("Accept", "")
@@ -823,7 +824,7 @@ def create_image_request_handler(ctx: RequestHandlerContext):
             remote_user = self._get_identity_header("Remote-User")
 
             print(
-                f"New request from {sanitize_for_log(ip)}  "
+                f"New request from {sanitize_for_log(ip or 'unknown public IP')}  "
                 f"user_id: {sanitize_for_log(remote_user_id)} "
                 f"user: {sanitize_for_log(remote_user)}  "
                 f"path: {sanitize_for_log(path)}"
@@ -990,10 +991,30 @@ def create_image_request_handler(ctx: RequestHandlerContext):
                     self._send_plain(404, "Not found")
                 return
 
-            now_iso, results = self._perform_checkin(ip, remote_user_id, remote_user)
+            wants_html = self._wants_html()
+            if ip is None:
+                print(
+                    "[error] Check-in ignored: the proxy did not send a public client IP"
+                )
+                if wants_html:
+                    self._send_html(
+                        400,
+                        _build_error_html(
+                            "Can&#39;t check in from this connection",
+                            "Your device reached this page from a private address, so "
+                            "there is no public IP address to allow. Nothing was "
+                            "changed. If you are using a VPN, turn it off and try again.",
+                            site_name=ctx.site_name,
+                        ),
+                    )
+                    return
+            else:
+                now_iso, results = self._perform_checkin(
+                    ip, remote_user_id, remote_user
+                )
 
             # Browser gets the HTML page; everything else gets the transparent image
-            if self._wants_html():
+            if wants_html:
                 self._send_checkin_html_or_redirect(ip, now_iso, results)
             else:
                 body = ctx.banner_gif if is_gif else ctx.banner_png
