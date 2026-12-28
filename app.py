@@ -49,6 +49,7 @@ from pangolin_connector import (
 )
 
 _CONFIG_ERRORS: list[str] = []
+_DASHBOARD_INTEGRATION_PATH = "/api/v1/integration"
 
 
 def _parse_resource_ids_env(raw: str, errors: list[str]) -> list[int]:
@@ -71,7 +72,7 @@ def _derive_dashboard_url(pangolin_url: str, org_id: str) -> str:
     changed = True
     while changed:
         changed = False
-        for suffix in ("/v1", "/v2", "/api"):
+        for suffix in (_DASHBOARD_INTEGRATION_PATH, "/v1", "/v2", "/api"):
             if base.endswith(suffix):
                 base = base.removesuffix(suffix).rstrip("/")
                 changed = True
@@ -441,8 +442,11 @@ class CrowdSecTarget(Target):
 
 
 def make_pangolin_context() -> PangolinContext:
+    api_base_url = PANGOLIN_URL
+    if urlparse(api_base_url).path != _DASHBOARD_INTEGRATION_PATH:
+        api_base_url += "/v1"
     return PangolinContext(
-        url=PANGOLIN_URL,
+        url=api_base_url,
         token=PANGOLIN_TOKEN,
         resource_ids=RESOURCE_IDS,
         rule_priority=RULE_PRIORITY,

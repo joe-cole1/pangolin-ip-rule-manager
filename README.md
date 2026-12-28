@@ -110,7 +110,8 @@ The guide uses these example names. Replace them with your own:
 
 | Example | What it is |
 |---|---|
-| `api.yourdomain.com` | Your Pangolin Integration API endpoint (`PANGOLIN_URL`) |
+| `pangolin.yourdomain.com/api/v1/integration` | Default Integration API endpoint on Pangolin 1.29.0 and later (`PANGOLIN_URL`) |
+| `api.yourdomain.com` | Standalone Integration API host for older versions or existing dedicated API setups |
 | `jellyfin.yourdomain.com` | An existing protected resource that the TV needs to reach |
 | `checkin.yourdomain.com` | The new resource you create for this app in [Step 7](#step-7-create-the-check-in-resource) |
 
@@ -122,7 +123,13 @@ The guide uses these example names. Replace them with your own:
 
 You need:
 
-- **Pangolin with the Integration API enabled.** This service uses the [Pangolin Integration API](https://docs.pangolin.net/manage/integration-api). You must enable it in your Pangolin instance before proceeding. `PANGOLIN_URL` is the dedicated **Integration API endpoint** you configure when enabling the API (e.g., `https://api.yourdomain.com`) — not your general Pangolin instance URL. All API calls are made to `/v1/` paths under this URL.
+- **Pangolin Integration API URL.** On Pangolin 1.29.0 and later, set
+  `PANGOLIN_URL=https://pangolin.yourdomain.com/api/v1/integration`, using your
+  dashboard domain. Pangolin serves this route by default through its standard
+  Traefik configuration. On earlier versions, enable the standalone
+  [Integration API](https://docs.pangolin.net/manage/integration-api) and set
+  `PANGOLIN_URL=https://api.yourdomain.com`. The app appends `/v1` to the
+  standalone URL, which also works on 1.29.0 and later with the standalone API enabled.
 - **Badger v1.4.1 or newer.** Older versions do not forward the user identity that the app needs.
 - **The services the TV needs, already set up as Pangolin resources** (for example, Jellyfin at `jellyfin.yourdomain.com`) and protected by Pangolin (Platform) SSO.
 - **A Docker host for this app** that Pangolin can reach.
@@ -410,7 +417,7 @@ Start with the container logs: `docker logs -f pangolin-ip-rule-manager`. Every 
 | *"Access may not work right now"*, with `… is not authorised for any configured resource.` | In Pangolin, you cannot access any resource in `RESOURCE_IDS`. | Give the user, or one of their roles, access to the protected resource. Check that `RESOURCE_IDS` lists the right resources. |
 | *"Access may not work right now"*, with `User authorization failed …`. | The app could not verify you through the Pangolin API. Common causes are a missing API key permission (**List Users** is the one most often missed), a wrong token, or an account that is not in `ORG_ID`. | Check the [API key permissions](#api-token-permissions), `PANGOLIN_TOKEN`, and `ORG_ID`. |
 | The startup log shows `[WARN] Pangolin API auth failed at startup`. | The token is wrong or is missing permissions. | Repeat [Step 2](#step-2-create-a-pangolin-api-key). |
-| The startup log shows `[WARN] Pangolin API unreachable at startup`. | `PANGOLIN_URL` is wrong or cannot be reached from the container. | Use the Integration API URL (`https://api.yourdomain.com`), not the dashboard URL. |
+| The startup log shows `[WARN] Pangolin API unreachable at startup`. | `PANGOLIN_URL` is wrong or cannot be reached from the container. | Include `/api/v1/integration` when using the dashboard domain and check that `flags.disable_integration_api_on_dashboard` is unset or false in Pangolin. For the standalone API, use its dedicated URL, such as `https://api.yourdomain.com`. |
 | Check-ins work, but the log shows `[state] failed to save state: [Errno 13] Permission denied: '/data/tmp….tmp'`. The startup log also shows `[WARN] State file directory is not writable: /data`. | The app's user (`100:101`) cannot write to `/data`, usually because the volume was created by v2.4.0 or earlier, which ran as root. Check-ins are kept in memory only, and rules created since the last save may never expire if the app restarts. | Do not restart the container first. Follow [Fix `/data` volume ownership](docs/upgrading.md#fix-data-volume-ownership). |
 
 ### Check-in works but the TV still cannot connect
@@ -455,7 +462,7 @@ Published versions are listed in [GitHub Releases](https://github.com/joe-cole1/
 
 | Variable | Default | Required | Description |
 |---|---|---|---|
-| `PANGOLIN_URL` | — | **Yes** | The URL of your Pangolin Integration API endpoint (e.g. `https://api.yourdomain.com`) — not your general instance URL. All API calls are made to `/v1/` paths under this URL. |
+| `PANGOLIN_URL` | — | **Yes** | Use `https://pangolin.yourdomain.com/api/v1/integration` for Pangolin 1.29.0 or later, or the standalone URL such as `https://api.yourdomain.com`. |
 | `PANGOLIN_TOKEN` | — | **Yes** | Bearer token for the Pangolin API. Rules will not be created or deleted without this. |
 | `ORG_ID` | — | **Yes** | Your Pangolin organization ID. Used to list resources at startup and to look up users during check-in. |
 | `RESOURCE_IDS` | — | **Yes** | Comma-separated list of Pangolin resource IDs the service is permitted to manage (e.g., `3,5,12`). This is the administrative safety gate; per-user role permissions further filter it. |

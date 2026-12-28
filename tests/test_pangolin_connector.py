@@ -185,7 +185,7 @@ def _make_pg_ctx(
     _cache = rules_cache if rules_cache is not None else {}
     _saves = save_calls if save_calls is not None else []
     return pangolin_connector.PangolinContext(
-        url="https://pg.test",
+        url="https://pg.test/v1",
         token=token,
         resource_ids=resource_ids or [5],
         rule_priority=0,

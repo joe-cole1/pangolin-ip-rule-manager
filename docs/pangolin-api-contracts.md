@@ -15,6 +15,9 @@ Responses normally use `{success, error, status, message, data}`. The table
 describes the fields actually consumed, not every field upstream may return.
 Additional response fields must not break the compatibility suite.
 
+The table shows standalone API paths. On Pangolin 1.29.0 and later, the dashboard
+API serves the same operations under `/api/v1/integration` in place of `/v1`.
+
 | Method and path | Required action | Request body | Consumed response (`data`) | Runtime handling / compatibility risk | Existing tests (`tests/test_app.py`) |
 |---|---|---|---|---|---|
 | `GET /v1/org/{orgId}/resources` | `listResources` | None | `resources[]`: display `name` or `resourceName`; `resourceId` or `id`. A top-level `resources` fallback is also accepted. Top-level `success` must be `true`. | Startup helper, no connector retry. `orgId` is URL-encoded. Failure is logged; server continues with a warning. Listing is not an authorization fallback. Pagination is not followed here. | `test_http_json_http_error_raises`, `test_list_org_resources_url_encodes_org_id`, image smoke startup checks; live bootstrap tests this listing. |

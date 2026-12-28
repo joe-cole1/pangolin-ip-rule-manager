@@ -52,10 +52,12 @@ Supported bootstrap sequence, verified in both upstream release sources:
    Additional test users follow the supported create-invite →
    `PUT /api/v1/auth/signup` → `POST /api/v1/invite/accept` flow; no SMTP is used.
 4. Authenticate to the Integration API with `Bearer <keyId>.<keySecret>` and
-   look up/list the new resource.
+   look up/list the new resource. For Pangolin 1.29.0 and later, verify both
+   the standalone `/v1` route and the dashboard `/api/v1/integration` route.
 5. Run the real application connector, state cleanup, and HTTP-handler checks
-   described below, then remove and verify removal of every container, volume,
-   and network bearing this exact generated Compose project label.
+   through the dashboard route on 1.29.0 and later, or the standalone route on
+   earlier versions. Remove and verify removal of every container, volume, and
+   network bearing this exact generated Compose project label.
 
 No database editing, browser bootstrap, interactive CLI, mail server, or public
 DNS is required. `compatibility.invalid` is metadata only. Traefik and Gerbil
@@ -73,6 +75,7 @@ Source references (review the matching paths at each pinned release):
 
 - [1.24.0 source](https://github.com/fosrl/pangolin/tree/a235635d9e5a6431ea426431e3e862e965928cd3)
 - [1.25.0-rc.0 source](https://github.com/fosrl/pangolin/tree/0842e6df53e898759ed05b77086ddd3c673b6149)
+- [1.29.0 Integration API route definitions](https://github.com/fosrl/pangolin/blob/1.29.0/server/lib/integrationApiPaths.ts)
 - `server/setup/ensureSetupToken.ts`, `server/routers/auth/setServerAdmin.ts`,
   `server/routers/auth/login.ts`, `server/routers/external.ts`,
   `server/routers/apiKeys/`, `server/lib/readConfigFile.ts`,
@@ -86,7 +89,8 @@ Python 3.12 or newer:
 ```sh
 python3 scripts/pangolin_compatibility.py --version 1.24.0
 python3 scripts/pangolin_compatibility.py --version 1.25.0-rc.0
-python3 scripts/pangolin_compatibility.py --version 1.28.3 --edition ee
+python3 scripts/pangolin_compatibility.py --version 1.29.0 --edition ce
+python3 scripts/pangolin_compatibility.py --version 1.29.0 --edition ee
 ```
 
 The script uses the local default Docker context, rejects a remote TCP endpoint,
@@ -95,7 +99,7 @@ project. Never run the inner probe directly against another deployment.
 
 Use Actions → Pangolin compatibility → Run workflow. Paste the tag from the
 [official release page](https://github.com/fosrl/pangolin/releases) into
-`pangolin_version` (default `1.28.3`). Choose `both` (the default), `ce` or `ee`
+`pangolin_version` (default `1.29.0`). Choose `both` (the default), `ce` or `ee`
 under `edition`; each edition runs in its own job. Keep `compare_baseline` checked to also
 run 1.24.0 in each selected edition; its CE image is digest-pinned. Uncheck it to
 test only the entered version. Selecting 1.24.0 runs each edition once. The local
@@ -109,7 +113,7 @@ investigated rather than treated automatically as an application regression.
 To validate a workflow change before merge, select its branch when dispatching.
 Alternatively, the repository owner can manually apply the
 `pangolin-compatibility` label to a same-repository PR. This **label event only**
-uses both editions of the default candidate (1.28.3) and baseline; commits and ordinary PR
+uses both editions of the default candidate (1.29.0) and baseline; commits and ordinary PR
 events do not launch it.
 Remove and reapply the label to run again. The workflow has read-only repository
 permissions, does not receive repository secrets, and does not persist checkout
