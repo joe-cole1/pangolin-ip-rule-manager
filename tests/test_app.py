@@ -871,13 +871,15 @@ def test_cleanup_skips_ip_with_invalid_last_seen_format(monkeypatch, app_module)
 
 
 @pytest.fixture
-def pangolin_124_api(monkeypatch, app_module):
+def pangolin_124_api(monkeypatch, app_module, request):
     """Mock the 1.24 response fields and mixed rules; never call live targets."""
     import secrets
     from urllib.parse import urlsplit
 
     app = app_module
-    monkeypatch.setattr(app, "PANGOLIN_URL", "https://pg.test")
+    api_path = getattr(request, "param", "/v1")
+    api_base = f"https://pg.test{api_path}"
+    monkeypatch.setattr(app, "PANGOLIN_URL", api_base.removesuffix("/v1"))
     monkeypatch.setattr(app, "PANGOLIN_TOKEN", secrets.token_hex(32))
     monkeypatch.setattr(app, "ORG_ID", "test-org")
     monkeypatch.setattr(app, "RESOURCE_IDS", [5, 6])
@@ -890,6 +892,7 @@ def pangolin_124_api(monkeypatch, app_module):
     monkeypatch.setattr(app, "TARGETS", [app.PangolinTarget(app.make_pangolin_context)])
 
     api = {
+        "base": api_base,
         "calls": [],
         "user_roles": [5],
         "direct_users": [],
@@ -931,12 +934,14 @@ def pangolin_124_api(monkeypatch, app_module):
     def fake_http(method, url, body=None):
         api["calls"].append((method, url, body))
         path = urlsplit(url).path
-        if method == "GET" and path == "/v1/org/test-org/users":
+        assert path.startswith(f"{api_path}/"), f"Unexpected API base: {path}"
+        path = path.removeprefix(api_path)
+        if method == "GET" and path == "/org/test-org/users":
             return org_users_response(
                 org_user("user-abc", "joe@example.com", api["user_roles"])
             )
-        parts = path.strip("/").split("/")
-        assert parts[:2] == ["v1", "resource"], f"Unexpected mock request: {path}"
+        parts = path.split("/")
+        assert parts[1] == "resource", f"Unexpected mock request: {path}"
         rid = int(parts[2])
         if method == "GET" and parts[3:] == ["roles"]:
             return {"data": {"roles": [{"roleId": rid}]}, "success": True}
@@ -982,6 +987,9 @@ def pangolin_124_api(monkeypatch, app_module):
 
 
 @pytest.mark.parametrize("access", ["role", "direct_user"])
+@pytest.mark.parametrize(
+    "pangolin_124_api", ["/v1", "/api/v1/integration"], indirect=True
+)
 def test_pangolin_124_checkin_expiry_and_recheckin_preserve_other_rules(
     app_module, pangolin_124_api, access
 ):
@@ -1039,10 +1047,11 @@ def test_pangolin_124_checkin_expiry_and_recheckin_preserve_other_rules(
     assert api["rules"][5][:-1] == api["original_rules"][5]
     assert api["rules"][5][-1]["value"] == ip
     mutations = [(method, url) for method, url, _ in api["calls"] if method != "GET"]
+    base = api["base"]
     assert mutations == [
-        ("PUT", "https://pg.test/v1/resource/5/rule"),
-        ("DELETE", "https://pg.test/v1/resource/5/rule/100"),
-        ("PUT", "https://pg.test/v1/resource/5/rule"),
+        ("PUT", f"{base}/resource/5/rule"),
+        ("DELETE", f"{base}/resource/5/rule/100"),
+        ("PUT", f"{base}/resource/5/rule"),
     ]
 
 
@@ -1742,6 +1751,30 @@ def test_rate_limit_cache_keyed_by_ip_and_stable_user_id(app_module, monkeypatch
     assert len(calls) == 2  # No new call
 
 
+@pytest.mark.parametrize(
+    ("pangolin_url", "api_path"),
+    [
+        ("https://pangolin.example.com/", "/v1"),
+        ("https://pangolin.example.com/api/", "/api/v1"),
+        ("https://pangolin.example.com/api/v1/integration/", "/api/v1/integration"),
+    ],
+)
+def test_configured_integration_api_url(monkeypatch, pangolin_url, api_path):
+    monkeypatch.setenv("PANGOLIN_URL", pangolin_url)
+    app = reload_app_and_dependencies()
+    calls = []
+
+    def fake_http_json(method, url):
+        calls.append((method, url))
+        return {"success": True, "data": {"resources": []}}
+
+    monkeypatch.setattr(app, "http_json", fake_http_json)
+    app.pg_list_org_resources(app.make_pangolin_context(), "example-org")
+    assert calls == [
+        ("GET", f"https://pangolin.example.com{api_path}/org/example-org/resources")
+    ]
+
+
 def test_dashboard_url_derivation(monkeypatch):
     import importlib
 
@@ -1769,7 +1802,9 @@ def test_dashboard_url_derivation(monkeypatch):
     assert app.PANGOLIN_DASHBOARD_URL == "https://api.yourdomain.com/myorg"
 
     # Test 4: Explicit PANGOLIN_DASHBOARD_URL override
-    monkeypatch.setenv("PANGOLIN_URL", "https://pangolin.example.com/v1")
+    monkeypatch.setenv(
+        "PANGOLIN_URL", "https://pangolin.example.com/api/v1/integration"
+    )
     monkeypatch.setenv("ORG_ID", "example-org")
     monkeypatch.setenv("PANGOLIN_DASHBOARD_URL", "https://custom-dashboard.com/subpath")
     app = importlib.reload(_app)
@@ -2888,12 +2923,13 @@ def test_self_check_resource_ids_non_positive_or_duplicate_raises(
         "https://pangolin.example.com/api/v1",
         "https://pangolin.example.com/v1/api",
         "https://pangolin.example.com/v2/api/",
+        "https://pangolin.example.com/api/v1/integration/",
     ],
 )
 def test_dashboard_url_derivation_suffix_order_and_org_encoding(
     monkeypatch, pangolin_url
 ):
-    """PANGOLIN_DASHBOARD_URL strips /v1, /v2, /api in any order and percent-encodes ORG_ID."""
+    """PANGOLIN_DASHBOARD_URL strips API suffixes and percent-encodes ORG_ID."""
     import importlib
 
     import app as _app

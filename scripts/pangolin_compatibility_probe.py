@@ -18,6 +18,7 @@ from urllib.request import (
 
 API = "http://pangolin:3003/v1"
 ADMIN = "http://pangolin:3000/api/v1"
+DASHBOARD_API = f"{ADMIN}/integration"
 ORG = "compatibility"
 ACTIONS = (
     "getResource",
@@ -40,7 +41,7 @@ class Client:
     """Bootstrap transport: fixed local origins, no redirects/proxies/body logging."""
 
     def __init__(self, base: str, token: str = ""):
-        if base not in (API, ADMIN):
+        if base not in (API, ADMIN, DASHBOARD_API):
             raise ValueError("Only the disposable Pangolin service is allowed")
         self.base = base
         self.token = token
@@ -143,19 +144,27 @@ def bootstrap(version: str, credentials, edition: str = "ce"):
         raise RuntimeError(
             "Application test key does not have exactly the required actions"
         )
-    api = Client(API, f"{key['apiKeyId']}.{key['apiKey']}")
+    token = f"{key['apiKeyId']}.{key['apiKey']}"
+    release = tuple(map(int, version.split("-", 1)[0].split(".")))
+    api = Client(DASHBOARD_API if release >= (1, 29, 0) else API, token)
+    clients = (Client(API, token), api) if api.base == DASHBOARD_API else (api,)
     rid = resource["resourceId"]
-    if api.call("GET", f"/resource/{rid}")["resourceId"] != rid:
-        raise RuntimeError("Authenticated resource lookup returned the wrong resource")
-    if not any(
-        item["resourceId"] == rid
-        for item in api.call("GET", f"/org/{ORG}/resources")["resources"]
-    ):
-        raise RuntimeError("Authenticated resource listing omitted the test resource")
     print("PASS Bootstrap: admin, organization, local site, resource, scoped token")
+    for client in clients:
+        if client.call("GET", f"/resource/{rid}")["resourceId"] != rid:
+            raise RuntimeError(
+                "Authenticated resource lookup returned the wrong resource"
+            )
+        if not any(
+            item["resourceId"] == rid
+            for item in client.call("GET", f"/org/{ORG}/resources")["resources"]
+        ):
+            raise RuntimeError(
+                "Authenticated resource listing omitted the test resource"
+            )
+        print(f"PASS API authentication and resource discovery via {client.base}")
     print(
-        f"PASS API authentication and resource discovery against Pangolin {version} "
-        f"({edition.upper()})"
+        f"PASS Selected {api.base} for application checks on {version} ({edition.upper()})"
     )
     return admin, api, rid
 

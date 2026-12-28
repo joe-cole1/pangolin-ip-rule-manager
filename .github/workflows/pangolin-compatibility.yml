@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       pangolin_version:
-        description: Official Pangolin release tag (e.g. 1.28.3; optional v prefix)
+        description: Official Pangolin release tag (e.g. 1.29.0; optional v prefix)
         type: string
         required: true
-        default: 1.28.3
+        default: 1.29.0
       edition:
         description: Pangolin image editions to test independently
         type: choice
@@ -48,7 +48,7 @@ jobs:
       - name: Validate release tag and select versions
         id: versions
         env:
-          COMPAT_VERSION: ${{ github.event_name == 'pull_request' && '1.28.3' || inputs.pangolin_version }}
+          COMPAT_VERSION: ${{ github.event_name == 'pull_request' && '1.29.0' || inputs.pangolin_version }}
           COMPAT_COMPARE_BASELINE: ${{ github.event_name == 'pull_request' || inputs.compare_baseline }}
           COMPAT_EDITION: ${{ github.event_name == 'pull_request' && 'both' || inputs.edition }}
         run: |

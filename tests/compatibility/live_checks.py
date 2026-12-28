@@ -145,6 +145,7 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
     with tempfile.TemporaryDirectory(prefix="ip-rule-state-") as state_dir:
         os.environ.update(
             {
+                # The app adds /v1 to the standalone URL.
                 "PANGOLIN_URL": api.base.removesuffix("/v1"),
                 "PANGOLIN_TOKEN": api.token,
                 "ORG_ID": org,
@@ -162,7 +163,7 @@ def run_checks(admin, api, role_resource: int, org: str, actions):
         # boundary test, not the production HTTPS startup/Traefik deployment.
         import app
 
-        # Permit the internal http://pangolin:3003 service on this disposable Compose
+        # Permit the internal Pangolin service over HTTP on this disposable Compose
         # network without exposing an insecure-HTTP env var in production.
         app._ALLOW_INSECURE_HTTP = True
 

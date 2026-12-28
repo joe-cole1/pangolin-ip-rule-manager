@@ -38,7 +38,7 @@ def _retry(fn, *, attempts: int = 3, backoff: float = 1.0, label: str = ""):
 
 @dataclass
 class PangolinContext:
-    url: str
+    url: str  # Integration API base URL, including the route prefix.
     token: str
     resource_ids: list[int]
     rule_priority: int
@@ -200,7 +200,7 @@ def _fetch_active_ip_set(
 ) -> set[str]:
     """Fetch the canonical IPs that currently have an active ACCEPT rule."""
     rules_resp = _retry(
-        lambda: ctx.http_json("GET", f"{ctx.url}/v1/resource/{rid}/rules?limit=10000"),
+        lambda: ctx.http_json("GET", f"{ctx.url}/resource/{rid}/rules?limit=10000"),
         attempts=attempts,
         label=f"GET rules resource={rid}",
     )
@@ -305,7 +305,7 @@ def _create_rule(
         if failures and rule_exists():
             return _RULE_FOUND
         try:
-            return ctx.http_json("PUT", f"{ctx.url}/v1/resource/{rid}/rule", payload)
+            return ctx.http_json("PUT", f"{ctx.url}/resource/{rid}/rule", payload)
         except Exception as e:
             failures.append(str(e))
             raise
@@ -400,7 +400,7 @@ def delete_ip_rule_if_created_by_us(
     try:
         rules_resp = _retry(
             lambda r=rid: ctx.http_json(
-                "GET", f"{ctx.url}/v1/resource/{r}/rules?limit=10000"
+                "GET", f"{ctx.url}/resource/{r}/rules?limit=10000"
             ),
             label=f"GET rules (delete phase) resource={rid}",
         )
@@ -448,7 +448,7 @@ def delete_ip_rule_if_created_by_us(
             try:
                 del_resp = _retry(
                     lambda r=rid, r_id=matched_rule_id: ctx.http_json(
-                        "DELETE", f"{ctx.url}/v1/resource/{r}/rule/{r_id}"
+                        "DELETE", f"{ctx.url}/resource/{r}/rule/{r_id}"
                     ),
                     label=f"DELETE rule={matched_rule_id} ip={canonical_ip} resource={rid}",
                 )
@@ -480,7 +480,7 @@ def delete_ip_rule_if_created_by_us(
 def list_org_resources(ctx: PangolinContext, org_id: str) -> None:
     try:
         encoded_org_id = quote(org_id, safe="")
-        url = f"{ctx.url}/v1/org/{encoded_org_id}/resources"
+        url = f"{ctx.url}/org/{encoded_org_id}/resources"
         resp = ctx.http_json("GET", url)
         _require_api_success(resp, f"GET org/{org_id}/resources")
         data = resp.get("data")
@@ -542,7 +542,7 @@ def get_user_info(
 
     while True:
         url = (
-            f"{ctx.url}/v1/org/{encoded_org_id}/users"
+            f"{ctx.url}/org/{encoded_org_id}/users"
             f"?query={encoded_username}&pageSize={page_size}&page={page}"
         )
         resp = _retry(
@@ -630,7 +630,7 @@ def get_resource_allowed_role_ids(ctx: PangolinContext, rid: int) -> set[int]:
     """
     _require_token(ctx, "PANGOLIN_TOKEN is not set — cannot look up resource roles")
     label = f"GET resource/{rid}/roles"
-    url = f"{ctx.url}/v1/resource/{rid}/roles"
+    url = f"{ctx.url}/resource/{rid}/roles"
     resp = _retry(lambda: ctx.http_json("GET", url), label=label)
     data = _extract_api_data(resp, label)
     roles = _extract_dict_list(data, "roles", label)
@@ -653,7 +653,7 @@ def get_resource_allowed_user_ids(ctx: PangolinContext, rid: int) -> set[str]:
     """
     _require_token(ctx, "PANGOLIN_TOKEN is not set — cannot look up resource users")
     label = f"GET resource/{rid}/users"
-    url = f"{ctx.url}/v1/resource/{rid}/users"
+    url = f"{ctx.url}/resource/{rid}/users"
     resp = _retry(lambda: ctx.http_json("GET", url), label=label)
     data = _extract_api_data(resp, label)
     users = _extract_dict_list(data, "users", label)
@@ -673,7 +673,7 @@ def get_resource(ctx: PangolinContext, rid: int) -> dict:
     Raises RuntimeError on any failure.
     """
     _require_token(ctx, "PANGOLIN_TOKEN is not set — cannot look up resource")
-    url = f"{ctx.url}/v1/resource/{rid}"
+    url = f"{ctx.url}/resource/{rid}"
     resp = _retry(
         lambda: ctx.http_json("GET", url),
         label=f"GET resource/{rid}",

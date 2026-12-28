@@ -23,6 +23,18 @@ ownership, even if you have upgraded since. See
 If you use the CrowdSec socket proxy from v3.2.2 or earlier, replace it. See
 [Replace the CrowdSec socket proxy](#replace-the-crowdsec-socket-proxy).
 
+## Use the dashboard Integration API on Pangolin 1.29.0 or later
+
+You can keep your existing standalone `PANGOLIN_URL` while that endpoint is enabled.
+To switch to the dashboard route, use a version of this app that supports it and
+set `PANGOLIN_URL=https://pangolin.example.com/api/v1/integration` using your
+dashboard domain. The standard Pangolin Traefik configuration already routes
+this path. Your existing API token and action permissions apply to both routes.
+
+After switching, check that startup lists your configured resources and that a
+test check-in creates an IP rule on the expected resource. If you use launcher
+redirects, check that the browser lands on the organization launcher.
+
 ## Replace the CrowdSec socket proxy
 
 Skip this section if `CROWDSEC_ENABLED` is `false` and you do not run a socket proxy.
