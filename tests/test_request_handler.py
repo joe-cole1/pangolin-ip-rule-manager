@@ -968,6 +968,30 @@ def test_checkin_html_escapes_site_name():
     assert "&lt;img src=x onerror=alert(1)&gt;" in body
 
 
+def test_checkin_html_wraps_long_ipv6_address():
+    """A full-length IPv6 address must wrap inside its box and stay copyable."""
+    import re
+
+    import request_handler
+
+    ip = "2001:db8:1234:5678:9abc:def0:1234:5678"
+    body = request_handler._build_checkin_html(
+        ip=ip,
+        results={
+            "pangolin": {"ok": True, "detail": "ok"},
+            "crowdsec": {"ok": False, "detail": "disabled"},
+        },
+        retention_minutes=1440,
+        last_seen="2025-01-01T00:00:00+00:00",
+        crowdsec_enabled=False,
+    )
+    assert f'<span class="ip-value">{ip}</span>' in body
+    rule = re.search(r"\.ip-value\s*\{([^}]*)\}", body)
+    assert rule is not None
+    assert "min-width: 0" in rule.group(1)
+    assert "overflow-wrap: anywhere" in rule.group(1)
+
+
 def test_error_html_escapes_site_name():
     """site_name must be HTML-escaped in the error page header and footer."""
     import request_handler
