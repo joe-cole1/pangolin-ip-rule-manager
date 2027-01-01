@@ -1803,6 +1803,31 @@ def test_build_checkin_html_escapes_ip_tokens(monkeypatch):
     assert expected in page
 
 
+@pytest.mark.parametrize(
+    ("ip", "expected"),
+    [
+        (
+            "2001:db8:1234:5678:9abc:def0:1234:5678",
+            "2001:<wbr>db8:<wbr>1234:<wbr>5678:<wbr>9abc:<wbr>def0:<wbr>1234:<wbr>5678",
+        ),
+        ("2001:db8::1", "2001:<wbr>db8::<wbr>1"),
+        ("203.0.113.42", "203.0.113.42"),
+    ],
+)
+def test_build_checkin_html_wraps_ipv6_between_groups(ip, expected):
+    """IPv6 may wrap after a colon but never inside a group or "::"; IPv4 is unchanged."""
+    from request_handler import _build_checkin_html
+
+    page = _build_checkin_html(
+        ip=ip,
+        results=_RESULTS_OK,
+        retention_minutes=1440,
+        last_seen=_LAST_SEEN_ISO,
+        crowdsec_enabled=False,
+    )
+    assert f'<span class="ip-value">{expected}</span>' in page
+
+
 def test_debug_log_headers_preserves_duplicates_and_redacts_secrets(
     monkeypatch, app_module, capsys
 ):

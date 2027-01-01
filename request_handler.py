@@ -436,7 +436,8 @@ def _build_checkin_html(
         f'      <div class="sub">{html.escape(site_name)}</div>\n' if site_name else ""
     )
 
-    safe_ip = html.escape(str(ip))
+    # A full-length IPv6 address is wider than its box, so let it wrap between groups.
+    safe_ip = re.sub(r":(?!:)", ":<wbr>", html.escape(str(ip)))
 
     return _load_template(
         "checkin.html",
